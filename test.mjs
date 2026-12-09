@@ -1,6 +1,6 @@
 // Run: node test.mjs
 import assert from 'node:assert';
-import { parseLinkedIn, status, daysSince, extractJSON, safeUrl, DAY, vennLayout, spotIn, daysToBirthday, birthdaysICS, nameFromLinkedIn } from './lib.js';
+import { parseLinkedIn, status, daysSince, extractJSON, safeUrl, DAY, vennLayout, spotIn, daysToBirthday, daysToEvent, peopleICS, nameFromLinkedIn } from './lib.js';
 
 const csv = `Notes:\r\n"When exporting your connection data, you may notice that some, of the email addresses are missing."\r\n\r\nFirst Name,Last Name,URL,Email Address,Company,Position,Connected On\r\nAda,Lovelace,https://www.linkedin.com/in/ada,,"Analytical Engines, Inc",Engineer,01 Jan 2024\r\nBob,"O""Neil",https://www.linkedin.com/in/bob,b@x.com,Acme,CEO,02 Feb 2023\r\n`;
 const ppl = parseLinkedIn(csv);
@@ -37,8 +37,14 @@ assert.equal(daysToBirthday('12-16', dec9), 7);
 assert.equal(daysToBirthday('12-08', dec9), 364);
 assert.equal(daysToBirthday('01-01', dec9), 23);
 assert.equal(daysToBirthday('', dec9), null);
-const ics = birthdaysICS([{ id: 'a', name: 'Ann, Jr', birthday: '02-29' }, { id: 'b', name: 'No bday' }]);
+const ics = peopleICS([{ id: 'a', name: 'Ann, Jr', birthday: '02-29' }, { id: 'b', name: 'No bday' },
+  { id: 'c', name: 'Cy', events: [{ id: 'e1', date: '2026-12-20', what: 'Demo day' }, { id: 'e2', date: '2026-01-02', what: 'Old coffee' }, { id: 'e3', date: '2019-06-01', what: 'Work anniversary', yearly: true }] }], dec9);
 assert.ok(ics.includes('DTSTART;VALUE=DATE:20000229') && ics.includes('Ann\\, Jr') && !ics.includes('No bday'));
+assert.ok(ics.includes('Cy: Demo day') && !ics.includes('Old coffee') && ics.includes('DTSTART;VALUE=DATE:20190601'));
+assert.equal(daysToEvent({ date: '2026-12-20' }, dec9), 11);
+assert.equal(daysToEvent({ date: '2026-12-01' }, dec9), -8);
+assert.equal(daysToEvent({ date: '2019-12-16', yearly: true }, dec9), 7);
+assert.equal(daysToEvent({ date: '' }, dec9), null);
 assert.equal(nameFromLinkedIn('https://www.linkedin.com/in/jane-doe-1a2b3c4d/'), 'Jane Doe');
 assert.equal(nameFromLinkedIn('linkedin.com/in/connorsalk'), 'Connorsalk');
 assert.equal(nameFromLinkedIn('https://example.com'), '');

@@ -1,7 +1,13 @@
-import { daysSince, status, hash, extractJSON, safeUrl, vennLayout, spotIn, daysToBirthday, birthdaysICS, nameFromLinkedIn } from './lib.js';
+import { daysSince, status, hash, extractJSON, safeUrl, vennLayout, spotIn, daysToBirthday, daysToEvent, peopleICS, nameFromLinkedIn } from './lib.js';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const bdayText = b => { const d = daysToBirthday(b); return d === null ? '' : `${MONTHS[+b.slice(0, 2) - 1]} ${+b.slice(3)} · ${d === 0 ? 'today!' : d === 1 ? 'tomorrow' : `in ${d} days`}`; };
-const soonBdays = (within = 30) => state.people.filter(p => daysToBirthday(p.birthday) !== null && daysToBirthday(p.birthday) <= within).sort((a, b) => daysToBirthday(a.birthday) - daysToBirthday(b.birthday));
+const inDays = d => d === 0 ? 'today!' : d === 1 ? 'tomorrow' : d === -1 ? 'yesterday' : d > 0 ? `in ${d} days` : `${-d} days ago`;
+const evText = e => { const [y, m, d] = e.date.split('-'); return `${MONTHS[m - 1]} ${+d}${e.yearly ? ' every year' : `, ${y}`} · ${inDays(daysToEvent(e))}`; };
+// Birthdays and card dates coming up within `within` days, soonest first.
+const soonDates = (within = 30) => state.people.flatMap(p => [
+  ...(daysToBirthday(p.birthday) !== null ? [{ p, what: 'Birthday', d: daysToBirthday(p.birthday), text: bdayText(p.birthday) }] : []),
+  ...p.events.map(e => ({ p, what: e.what || 'Date', d: daysToEvent(e), text: evText(e) })),
+]).filter(x => x.d !== null && x.d >= 0 && x.d <= within).sort((a, b) => a.d - b.d);
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -25,12 +31,12 @@ function randomLook(seed) {
   return { skin: pick(SKINS, 0), hair: pick(HAIRS, 3), hairColor: pick(HAIRC, 6), shirt: pick(CLOTHES, 9), pants: pick(['#3b3f5c', '#5a4632', '#2e5d8a', '#777'], 12), hat: (h >>> 15) % 5 === 0 ? pick(HATS.slice(1), 17) : 'none', glasses: (h >>> 20) % 4 === 0 };
 }
 function newPerson(o = {}) {
-  return { id: uid(), name: 'New friend', groups: ['Other'], knows: [], introducedBy: null, tags: [], company: '', title: '', linkedin: '', email: '', howMet: '', notes: '', nudgeDays: 30, lastContact: null, log: [], ...o, look: o.look || randomLook(o.name || uid()) };
+  return { id: uid(), name: 'New friend', groups: ['Other'], knows: [], introducedBy: null, tags: [], company: '', title: '', linkedin: '', email: '', howMet: '', notes: '', nudgeDays: 30, lastContact: null, log: [], events: [], ...o, look: o.look || randomLook(o.name || uid()) };
 }
 // v1 people had a single `group`; now everyone has `groups` (a person can be in several circles).
 function migrate(p) {
   if (!p.groups?.length) p.groups = [p.group || 'Other'];
-  delete p.group; p.knows ||= []; p.introducedBy ??= null; return p;
+  delete p.group; p.knows ||= []; p.introducedBy ??= null; p.events ||= []; return p;
 }
 state.people.forEach(migrate);
 const byId = id => state.people.find(p => p.id === id);
@@ -281,6 +287,10 @@ function select(p) {
     <label>Birthday ${p.birthday ? `<span style="text-transform:none">· ${esc(bdayText(p.birthday))}</span>` : ''}</label>
     <div class="row"><select data-bday="m"><option value="">Month</option>${MONTHS.map((m, i) => `<option value="${String(i + 1).padStart(2, '0')}" ${p.birthday?.slice(0, 2) == String(i + 1).padStart(2, '0') ? 'selected' : ''}>${m}</option>`).join('')}</select>
     <input data-bday="d" type="number" min="1" max="31" placeholder="Day" value="${p.birthday ? +p.birthday.slice(3) : ''}"></div>
+    <label>Dates to remember</label>
+    <div>${[...p.events].sort((a, b) => { const k = e => daysToEvent(e) >= 0 ? daysToEvent(e) : 1e6 - daysToEvent(e); return k(a) - k(b); }).map(e => `<div class="muted" style="${daysToEvent(e) < 0 ? 'opacity:.6' : ''}"><b style="color:var(--ink)">${esc(e.what || 'Date')}</b> · ${esc(evText(e))} <b data-unevent="${e.id}" style="cursor:pointer">×</b></div>`).join('') || '<span class="muted">None yet</span>'}</div>
+    <div class="row" style="margin-top:4px"><input id="evWhat" placeholder="What, e.g. Final round at Clay"><input id="evDate" type="date" style="flex:0"></div>
+    <div class="row" style="align-items:center"><label style="margin:0"><input type="checkbox" id="evYearly"> Every year</label><button data-act="addEvent" style="flex:0;white-space:nowrap">Add date</button></div>
     <label>Circles (how you know them — pick all that fit)</label>
     <div>${allGroups().map(g => `<span class="chip ${p.groups.includes(g) ? 'on' : ''}" data-group="${esc(g)}" style="--c:${colorOf(g)}">${esc(g)}</span>`).join('')}</div>
     <input id="newCircle" placeholder="+ New circle (e.g. UCSD Rowing), press Enter" style="margin-top:6px">
@@ -402,6 +412,7 @@ panel.addEventListener('click', e => {
   }
   if (t.dataset.unknow) { const q = byId(t.dataset.unknow); if (q) link(p, q, false); save(); return select(p); }
   if (t.dataset.unintro !== undefined) { p.introducedBy = null; save(); return select(p); }
+  if (t.dataset.unevent) { p.events = p.events.filter(e => e.id !== t.dataset.unevent); save(); updateReach(); return select(p); }
   const go = t.closest('[data-go]'); if (go) { const q = byId(go.dataset.go); if (q) { focusOn(q); select(q); } }
 });
 panel.addEventListener('click', e => {
@@ -409,14 +420,37 @@ panel.addEventListener('click', e => {
   if (a === 'close') select(null);
   if (a === 'reached') { p.lastContact = new Date().toISOString(); p.log.push(p.lastContact); save(); updateReach(); select(p); toast(`Nice. Logged a reach-out to ${p.name}.`); }
   if (a === 'lookup') return lookupLinkedIn(p);
+  if (a === 'addEvent') {
+    const date = panel.querySelector('#evDate').value, what = panel.querySelector('#evWhat').value.trim();
+    if (!date) return toast('Pick a date first');
+    p.events.push({ id: uid(), date, what, yearly: panel.querySelector('#evYearly').checked }); save(); updateReach(); select(p);
+  }
   if (a === 'random') { p.look = randomLook(uid()); save(); select(p); }
   if (a === 'delete' && confirm(`Remove ${p.name}?`)) { state.people = state.people.filter(x => x !== p); save(); select(null); layout(); }
 });
 
 // ---------- reach-out list ----------
 function overdue() { return state.people.filter(p => status(p) === 'overdue').sort((a, b) => daysSince(b.lastContact) / b.nudgeDays - daysSince(a.lastContact) / a.nudgeDays); }
-function updateReach() { const b = soonBdays(7).length; $('reach').textContent = `Reach out (${overdue().length})${b ? ` · ${b} birthday${b > 1 ? 's' : ''}` : ''}`; }
+function updateReach() { const b = soonDates(7).length; $('reach').textContent = `Reach out (${overdue().length})${b ? ` · ${b} date${b > 1 ? 's' : ''} this week` : ''}`; }
 setInterval(updateReach, 36e5); // a tab left open overnight still rolls over to the new day
+// ---------- Everyone: the whole rolodex as a searchable list ----------
+function showAll(q = '') {
+  selected = null; picking = false; picks.clear();
+  const s = q.toLowerCase(), list = [...state.people].sort((a, b) => a.name.localeCompare(b.name))
+    .filter(p => !s || [p.name, p.company, p.title, p.email, ...p.tags, ...p.groups].join(' ').toLowerCase().includes(s));
+  panel.innerHTML = `<button class="x" data-close>×</button><h2>Everyone (${state.people.length})</h2>
+    <input id="allFilter" placeholder="Filter by name, company, circle, tag…" value="${esc(q)}">
+    ${list.map(p => `<div class="item" data-id="${p.id}"><b>${esc(p.name)}</b> <span class="muted">${esc([p.title, p.company].filter(Boolean).join(' @ '))}</span>
+      <div class="muted">${esc(p.groups.join(' + '))} · last reached out ${ago(p.lastContact)}</div></div>`).join('') || '<p class="muted">Nobody matches.</p>'}`;
+  panel.classList.add('open');
+}
+$('everyone').onclick = () => showAll();
+panel.addEventListener('input', e => {
+  if (e.target.id !== 'allFilter') return;
+  const pos = e.target.selectionStart; showAll(e.target.value);
+  const f = $('allFilter'); f.focus(); f.setSelectionRange(pos, pos);
+});
+
 let lastSuggest = [];
 function showReach() {
   selected = null; picking = false; picks.clear();
@@ -424,8 +458,8 @@ function showReach() {
   const od = overdue();
   panel.innerHTML = `<button class="x" data-close>×</button><h2>Who to reach out to</h2>
     <button class="hot" id="suggestBtn">AI: suggest 5 for this week</button>
-    <h3>Birthdays in the next 30 days</h3>${soonBdays().map(p => `<div class="item" data-id="${p.id}"><b>${esc(p.name)}</b> <span class="muted">${esc(bdayText(p.birthday))}</span></div>`).join('') || '<p class="muted">None coming up. Add birthdays on people\'s cards.</p>'}
-    <button id="icsBtn">Add all birthdays to my calendar</button>
+    <h3>Coming up in the next 30 days</h3>${soonDates().map(x => `<div class="item" data-id="${x.p.id}"><b>${esc(x.p.name)}</b> · ${esc(x.what)} <span class="muted">${esc(x.text)}</span></div>`).join('') || '<p class="muted">Nothing coming up. Add birthdays and dates on people\'s cards.</p>'}
+    <button id="icsBtn">Add birthdays &amp; dates to my calendar</button>
     ${lastSuggest.length ? `<h3>AI picks</h3>${lastSuggest.map(s => item(s.p, s.why)).join('')}` : ''}
     <h3>Overdue (${od.length})</h3>${od.map(p => item(p)).join('') || '<p class="muted">Nobody is overdue. Set "check in every … days" on people you want nudges for.</p>'}`;
   panel.classList.add('open');
@@ -435,9 +469,9 @@ panel.addEventListener('click', async e => {
   if (e.target.dataset.close !== undefined) select(null);
   const it = e.target.closest('.item'); if (it) { const p = state.people.find(p => p.id === it.dataset.id); if (p) { focusOn(p); select(p); } }
   if (e.target.id === 'icsBtn') {
-    if (!state.people.some(p => p.birthday)) return toast('Add a birthday to someone first');
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([birthdaysICS(state.people)], { type: 'text/calendar' }));
-    a.download = 'people-park-birthdays.ics'; a.click(); toast('Open the file to add the birthdays to your calendar, with a reminder the day before.');
+    if (!state.people.some(p => p.birthday || p.events.length)) return toast('Add a birthday or date to someone first');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([peopleICS(state.people)], { type: 'text/calendar' }));
+    a.download = 'people-park-dates.ics'; a.click(); toast('Open the file to add them to your calendar, with a reminder the day before.');
   }
   if (e.target.id === 'suggestBtn') await aiSuggest(e.target);
 });
@@ -512,8 +546,8 @@ async function aiSuggest(btn) {
   btn.textContent = 'Thinking…'; btn.disabled = true;
   try {
     const pool = [...state.people].sort((a, b) => (status(b) === 'overdue') - (status(a) === 'overdue') || (b.nudgeDays ? 1 : 0) - (a.nudgeDays ? 1 : 0)).slice(0, 300);
-    const lines = pool.map((p, i) => { const d = daysSince(p.lastContact); return `${i}. ${p.name} | ${p.groups.join('+')} | knows ${p.knows.length} others in my park${p.introducedBy ? `, introduced by ${byId(p.introducedBy)?.name}` : ''} | ${p.tags.join(',')} | ${p.title} @ ${p.company} | last contact: ${d === Infinity ? 'never' : d + 'd'} | goal: every ${p.nudgeDays || '-'}d${daysToBirthday(p.birthday) !== null ? ` | birthday in ${daysToBirthday(p.birthday)}d` : ''} | ${p.howMet} ${p.notes.slice(0, 150)}`; }).join('\n');
-    const res = await claude(`${about()}Today is ${new Date().toDateString()}. Pick the 5 people I should reach out to this week, balancing how overdue they are, how close the relationship is, and how useful a catch-up would be right now. A birthday in the next 7 days is a great reason to reach out: include those people and say so. Mix personal and professional.
+    const lines = pool.map((p, i) => { const d = daysSince(p.lastContact); return `${i}. ${p.name} | ${p.groups.join('+')} | knows ${p.knows.length} others in my park${p.introducedBy ? `, introduced by ${byId(p.introducedBy)?.name}` : ''} | ${p.tags.join(',')} | ${p.title} @ ${p.company} | last contact: ${d === Infinity ? 'never' : d + 'd'} | goal: every ${p.nudgeDays || '-'}d${daysToBirthday(p.birthday) !== null ? ` | birthday in ${daysToBirthday(p.birthday)}d` : ''}${p.events.filter(e => daysToEvent(e) >= -7 && daysToEvent(e) <= 30).map(e => ` | ${e.what || "date"} ${inDays(daysToEvent(e))}`).join("")} | ${p.howMet} ${p.notes.slice(0, 150)}`; }).join('\n');
+    const res = await claude(`${about()}Today is ${new Date().toDateString()}. Pick the 5 people I should reach out to this week, balancing how overdue they are, how close the relationship is, and how useful a catch-up would be right now. A birthday in the next 7 days, or a date coming up or just past (an interview, launch, anniversary), is a great reason to reach out: include those people and say so. Mix personal and professional.
 Reply with only JSON: [{"i":0,"why":"one short sentence"}]
 
 ${lines}`);

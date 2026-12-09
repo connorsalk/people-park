@@ -7,8 +7,10 @@ A little park where everyone in your life walks around inside a Venn diagram of 
 - **Add people** by hand or paste their LinkedIn profile link (name comes from the link; title and company are looked up with your Claude API key).
 - **Click someone** to see how you know them, open their LinkedIn, log "I reached out today", set how often to check in, and customize their look.
 - **AI sort** (optional, needs your own Claude API key in Settings) puts people into groups, tags them, and suggests a check-in cadence.
-- **Birthdays:** add one on a person's card (year optional). A balloon appears over them the week before and a cake on the day. *Reach out → Add all birthdays to my calendar* downloads a calendar file with yearly reminders the day before.
-- **Reach out** lists upcoming birthdays and who's overdue; **AI: suggest 5** picks who to contact this week.
+- **Birthdays:** add one on a person's card (year optional). A balloon appears over them the week before and a cake on the day. *Reach out → Add birthdays & dates to my calendar* downloads a calendar file with reminders the day before.
+- **Dates to remember:** log specific events on a person's card (an interview, a launch, a follow-up), one-off or every year.
+- **Everyone** opens your whole rolodex as an A–Z list you can filter by name, company, circle, or tag.
+- **Reach out** lists birthdays and dates in the next 30 days and who's overdue; **AI: suggest 5** picks who to contact this week.
 
 ## Privacy
 

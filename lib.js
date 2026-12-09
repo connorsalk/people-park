@@ -113,13 +113,25 @@ export function daysToBirthday(bday, now = Date.now()) {
   return Math.round((next - today) / DAY);
 }
 
-// Yearly all-day events so birthdays show up in any calendar app.
-export function birthdaysICS(people) {
+// A person's dated event {date: "YYYY-MM-DD", what, yearly}. Days until it (negative = past); yearly ones roll forward like birthdays.
+export function daysToEvent(ev, now = Date.now()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ev?.date || '')) return null;
+  if (ev.yearly) return daysToBirthday(ev.date.slice(5), now);
+  const [y, m, d] = ev.date.split('-').map(Number), t = new Date(now);
+  return Math.round((new Date(y, m - 1, d) - new Date(t.getFullYear(), t.getMonth(), t.getDate())) / DAY);
+}
+
+// All-day events (birthdays and dates on people's cards) so they show up in any calendar app, each with a reminder the day before.
+export function peopleICS(people, now = Date.now()) {
   const esc = s => s.replace(/[\\;,]/g, c => '\\' + c).replace(/\n/g, ' ');
-  const ev = people.filter(p => daysToBirthday(p.birthday) !== null).map(p => [
-    'BEGIN:VEVENT', `UID:${p.id}-bday@peoplepark`, 'DTSTAMP:20260101T000000Z',
-    `DTSTART;VALUE=DATE:2000${p.birthday.replace('-', '')}`, 'RRULE:FREQ=YEARLY',
-    `SUMMARY:${esc(p.name)}'s birthday`, 'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${esc(p.name)}'s birthday`, 'TRIGGER:-PT15H', 'END:VALARM', 'END:VEVENT']);
+  const vevent = (uid, ymd, yearly, title) => ['BEGIN:VEVENT', `UID:${uid}@peoplepark`, 'DTSTAMP:20260101T000000Z',
+    `DTSTART;VALUE=DATE:${ymd.replace(/-/g, '')}`, ...(yearly ? ['RRULE:FREQ=YEARLY'] : []),
+    `SUMMARY:${esc(title)}`, 'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${esc(title)}`, 'TRIGGER:-PT15H', 'END:VALARM', 'END:VEVENT'];
+  const ev = people.flatMap(p => [
+    ...(daysToBirthday(p.birthday) !== null ? [vevent(`${p.id}-bday`, `2000-${p.birthday}`, true, `${p.name}'s birthday`)] : []),
+    ...(p.events || []).filter(e => daysToEvent(e, now) !== null && (e.yearly || daysToEvent(e, now) >= 0))
+      .map(e => vevent(`${p.id}-${e.id}`, e.date, e.yearly, `${p.name}: ${e.what || 'date'}`)),
+  ]);
   return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//People Park//EN', ...ev.flat(), 'END:VCALENDAR'].join('\r\n');
 }
 
