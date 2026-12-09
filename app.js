@@ -38,7 +38,7 @@ const colorOf = g => GROUND[g] || `hsl(${hash(g) % 360} 70% 78%)`;
 const allGroups = () => [...new Set([...GROUPS, ...state.people.flatMap(p => p.groups)])];
 
 // ---------- world layout & motion ----------
-const cv = $('world'); let ctx = cv.getContext('2d');
+const cv = $('world'), panel = $('panel'); let ctx = cv.getContext('2d');
 let sets = [], rt = new Map(), cam = { x: 0, y: 0, z: 1 }, selected = null, hover = null, filter = '';
 
 function layout() {
@@ -163,6 +163,7 @@ function draw() {
   for (const p of list) {
     const r = rt.get(p.id), match = !f || [p.name, p.company, ...p.tags, ...p.groups].join(' ').toLowerCase().includes(f);
     ctx.globalAlpha = match ? 1 : .2;
+    if (picks.has(p.id)) { ctx.fillStyle = '#5bbf6a88'; ctx.beginPath(); ctx.ellipse(r.x, r.y + 2, 22, 8, 0, 0, 7); ctx.fill(); }
     if (p === selected) { ctx.strokeStyle = '#ff7a59'; ctx.lineWidth = 4; ctx.beginPath(); ctx.ellipse(r.x, r.y + 2, 20, 7, 0, 0, 7); ctx.stroke(); }
     drawPerson(p, r.x, r.y, r.phase, !r.at && p !== selected);
     if (p === hover || p === selected || (f && match) || cam.z > 1.1) {
@@ -189,7 +190,61 @@ cv.addEventListener('pointermove', e => {
   if (drag) { const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (Math.hypot(dx, dy) > 5) drag.moved = true; cam.x = drag.cx - dx / cam.z; cam.y = drag.cy - dy / cam.z; }
   hover = hit(e.clientX, e.clientY); cv.style.cursor = hover ? 'pointer' : drag?.moved ? 'grabbing' : 'grab';
 });
-cv.addEventListener('pointerup', e => { if (drag && !drag.moved) select(hit(e.clientX, e.clientY)); drag = null; });
+cv.addEventListener('pointerup', e => {
+  if (drag && !drag.moved) {
+    const p = hit(e.clientX, e.clientY);
+    if (picking || (e.shiftKey && p)) { if (p) togglePick(p); }
+    else select(p);
+  }
+  drag = null;
+});
+
+// ---------- Link people: pick several, then link them all or put them in a circle ----------
+let picking = false; const picks = new Set();
+function togglePick(p) { picks.has(p.id) ? picks.delete(p.id) : picks.add(p.id); showPicks(); }
+function showPicks() {
+  picking = true; selected = null;
+  const ps = [...picks].map(byId).filter(Boolean), n = ps.length;
+  panel.innerHTML = `<button class="x" data-pick="done">×</button><h2>Link people</h2>
+    <p class="muted">Click people in the park to pick them (or shift-click anytime), or type names below.</p>
+    <div>${ps.map(q => `<span class="chip on">${esc(q.name)} <b data-unpick="${q.id}">×</b></span>`).join('') || '<span class="muted">Nobody picked yet</span>'}</div>
+    <input id="pickName" list="pickNames" placeholder="+ Add by name (commas for several)" style="margin-top:6px">
+    <datalist id="pickNames">${state.people.map(q => `<option value="${esc(q.name)}">`).join('')}</datalist>
+    <div style="margin-top:12px;display:grid;gap:8px">
+      <button class="hot" data-pick="all" ${n < 2 ? 'disabled' : ''}>Everyone knows each other${n > 1 ? ` (${n * (n - 1) / 2} links)` : ''}</button>
+      <div class="row"><input id="pickCircle" list="circles" placeholder="Circle, e.g. UCSD Rowing"><button data-pick="circle" style="flex:0;white-space:nowrap" ${n ? '' : 'disabled'}>Add all to circle</button></div>
+      <datalist id="circles">${allGroups().map(g => `<option value="${esc(g)}">`).join('')}</datalist>
+      <button data-pick="unlink" ${n < 2 ? 'disabled' : ''}>Remove links between them</button>
+      <button data-pick="clear">Clear picks</button>
+    </div>`;
+  panel.classList.add('open');
+}
+$('linkMode').onclick = () => picking ? endPicks() : showPicks();
+function endPicks() { picking = false; picks.clear(); select(null); }
+panel.addEventListener('change', e => {
+  if (e.target.id !== 'pickName') return;
+  e.target.value.split(',').forEach(v => { const q = resolveName(v); if (q) picks.add(q.id); });
+  showPicks();
+});
+panel.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'pickName') e.target.blur(); });
+panel.addEventListener('click', e => {
+  const a = e.target.dataset.pick, un = e.target.dataset.unpick;
+  if (un) { picks.delete(un); return showPicks(); }
+  if (!a) return;
+  const ps = [...picks].map(byId).filter(Boolean);
+  if (a === 'done') return endPicks();
+  if (a === 'clear') { picks.clear(); return showPicks(); }
+  if (a === 'all' || a === 'unlink') {
+    for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) link(ps[i], ps[j], a === 'all');
+    save(); toast(a === 'all' ? `Linked ${ps.length} people to each other` : `Removed links between ${ps.length} people`);
+  }
+  if (a === 'circle') {
+    const g = panel.querySelector('#pickCircle').value.trim(); if (!g) return toast('Type a circle name first');
+    ps.forEach(p => { if (!p.groups.includes(g)) p.groups = [...p.groups.filter(x => x !== 'Other'), g]; });
+    save(); layout(); toast(`Added ${ps.length} people to ${g}`);
+  }
+  showPicks();
+});
 cv.addEventListener('wheel', e => {
   e.preventDefault(); const before = toWorld(e.clientX, e.clientY);
   cam.z = Math.min(4, Math.max(.15, cam.z * Math.exp(-e.deltaY * .0015)));
@@ -198,13 +253,13 @@ cv.addEventListener('wheel', e => {
 addEventListener('resize', fit);
 
 // ---------- person panel ----------
-const panel = $('panel');
 function focusOn(p) { const r = rt.get(p.id); if (r) { cam.z = Math.max(cam.z, 1.4); cam.x = r.x - (innerWidth - 360) / 2 / cam.z; cam.y = r.y - innerHeight / 2 / cam.z; } }
 
 function ago(iso) { const d = daysSince(iso); return d === Infinity ? 'never logged' : d === 0 ? 'today' : `${d} day${d > 1 ? 's' : ''} ago`; }
 const opts = (arr, v) => arr.map(a => `<option ${a === v ? 'selected' : ''}>${esc(a)}</option>`).join('');
 
 function select(p) {
+  picking = false; picks.clear(); // opening a card or closing the panel ends Link people
   selected = p;
   if (!p) { panel.classList.remove('open'); return; }
   const st = status(p), li = safeUrl(p.linkedin), L = p.look;
@@ -231,7 +286,7 @@ function select(p) {
     <input id="newCircle" placeholder="+ New circle (e.g. UCSD Rowing), press Enter" style="margin-top:6px">
     <label>Knows</label>
     <div>${p.knows.map(byId).filter(Boolean).map(q => `<span class="chip on" data-go="${q.id}">${esc(q.name)} <b data-unknow="${q.id}">×</b></span>`).join('') || '<span class="muted">Nobody linked yet</span>'}</div>
-    <input id="addKnows" list="names" placeholder="+ Add someone they know">
+    <input id="addKnows" list="names" placeholder="+ Add people they know (commas for several)">
     <label>Introduced to you by</label>
     ${p.introducedBy && byId(p.introducedBy) ? `<span class="chip on" data-go="${p.introducedBy}">${esc(byId(p.introducedBy).name)} <b data-unintro>×</b></span>` : `<input id="setIntro" list="names" placeholder="Who introduced you?">`}
     ${(() => { const kids = state.people.filter(q => q.introducedBy === p.id); return kids.length ? `<label>Introduced you to</label><div>${kids.map(q => `<span class="chip" data-go="${q.id}">${esc(q.name)}</span>`).join('')}</div>` : ''; })()}
@@ -309,19 +364,24 @@ panel.addEventListener('change', e => {
     else if (!state.settings.apiKey) toast('Add a Claude API key in Settings to fill in title & company automatically');
     return;
   }
-  if (t.id === 'addKnows' || t.id === 'setIntro') {
-    const v = t.value.trim(); if (!v) return;
-    let q = findByName(v);
-    if (Array.isArray(q)) return toast(`${q.length} people match "${v}": ${q.slice(0, 4).map(x => x.name).join(', ')}. Type more of the name.`);
-    if (!q) { // not in the park yet: add them so the link isn't lost
-      if (!confirm(`"${v}" isn't in your park yet. Add them and link them to ${p.name}?`)) return;
-      q = newPerson({ name: v, groups: [...p.groups] }); state.people.push(q); layout();
-    }
-    if (t.id === 'addKnows') link(p, q, true);
-    else { p.introducedBy = q.id; link(p, q, true); }
-    save(); select(p);
+  if (t.id === 'addKnows') { // "Jamie, Priya, Alex" links all three
+    const qs = t.value.split(',').map(v => resolveName(v, p.name, p.groups)).filter(Boolean);
+    qs.forEach(q => link(p, q, true)); save(); select(p);
+  }
+  if (t.id === 'setIntro') {
+    const q = resolveName(t.value, p.name, p.groups); if (!q) return;
+    p.introducedBy = q.id; link(p, q, true); save(); select(p);
   }
 });
+// A typed name → a person: partial matches work; offers to add someone who isn't in the park yet.
+function resolveName(v, forName, groups = ['Other']) {
+  v = v.trim(); if (!v) return null;
+  const q = findByName(v);
+  if (Array.isArray(q)) { toast(`${q.length} people match "${v}": ${q.slice(0, 4).map(x => x.name).join(', ')}. Type more of the name.`); return null; }
+  if (q) return q;
+  if (!confirm(`"${v}" isn't in your park yet. Add them${forName ? ` and link them to ${forName}` : ''}?`)) return null;
+  const n = newPerson({ name: v, groups: [...groups] }); state.people.push(n); layout(); return n;
+}
 panel.addEventListener('keydown', e => { // Enter in a name box submits it
   if (e.key === 'Enter' && (e.target.id === 'addKnows' || e.target.id === 'setIntro')) e.target.blur();
 });
@@ -359,7 +419,7 @@ function updateReach() { const b = soonBdays(7).length; $('reach').textContent =
 setInterval(updateReach, 36e5); // a tab left open overnight still rolls over to the new day
 let lastSuggest = [];
 function showReach() {
-  selected = null;
+  selected = null; picking = false; picks.clear();
   const item = (p, why) => `<div class="item" data-id="${p.id}"><b>${esc(p.name)}</b> <span class="muted">${esc(p.groups.join(' + '))} · ${ago(p.lastContact)}</span>${why ? `<div class="muted">${esc(why)}</div>` : ''}</div>`;
   const od = overdue();
   panel.innerHTML = `<button class="x" data-close>×</button><h2>Who to reach out to</h2>
