@@ -31,7 +31,7 @@ function randomLook(seed) {
   return { skin: pick(SKINS, 0), hair: pick(HAIRS, 3), hairColor: pick(HAIRC, 6), shirt: pick(CLOTHES, 9), pants: pick(['#3b3f5c', '#5a4632', '#2e5d8a', '#777'], 12), hat: (h >>> 15) % 5 === 0 ? pick(HATS.slice(1), 17) : 'none', glasses: (h >>> 20) % 4 === 0 };
 }
 function newPerson(o = {}) {
-  return { id: uid(), name: 'New friend', groups: ['Other'], knows: [], introducedBy: null, tags: [], company: '', title: '', linkedin: '', email: '', howMet: '', notes: '', nudgeDays: 30, lastContact: null, log: [], events: [], ...o, look: o.look || randomLook(o.name || uid()) };
+  return { id: uid(), name: 'New friend', groups: ['Other'], knows: [], introducedBy: null, tags: [], company: '', title: '', linkedin: '', email: '', location: '', howMet: '', notes: '', nudgeDays: 30, lastContact: null, log: [], events: [], ...o, look: o.look || randomLook(o.name || uid()) };
 }
 // v1 people had a single `group`; now everyone has `groups` (a person can be in several circles).
 function migrate(p) {
@@ -167,7 +167,7 @@ function draw() {
   const f = filter.toLowerCase();
   const list = state.people.filter(p => rt.get(p.id)).sort((a, b) => rt.get(a.id).y - rt.get(b.id).y);
   for (const p of list) {
-    const r = rt.get(p.id), match = !f || [p.name, p.company, ...p.tags, ...p.groups].join(' ').toLowerCase().includes(f);
+    const r = rt.get(p.id), match = !f || [p.name, p.company, p.location, ...p.tags, ...p.groups].join(' ').toLowerCase().includes(f);
     ctx.globalAlpha = match ? 1 : .2;
     if (picks.has(p.id)) { ctx.fillStyle = '#5bbf6a88'; ctx.beginPath(); ctx.ellipse(r.x, r.y + 2, 22, 8, 0, 0, 7); ctx.fill(); }
     if (p === selected) { ctx.strokeStyle = '#ff7a59'; ctx.lineWidth = 4; ctx.beginPath(); ctx.ellipse(r.x, r.y + 2, 20, 7, 0, 0, 7); ctx.stroke(); }
@@ -307,6 +307,7 @@ function select(p) {
     <div class="row"><div><label>Title</label><input data-f="title" value="${esc(p.title)}"></div><div><label>Company</label><input data-f="company" value="${esc(p.company)}"></div></div>
     <label>LinkedIn URL</label><input data-f="linkedin" value="${esc(p.linkedin)}" placeholder="Paste https://www.linkedin.com/in/… to fill in the rest">
     ${li ? `<div class="row" style="margin-top:4px;align-items:center"><button data-act="lookup" style="flex:0;white-space:nowrap">Fill in title &amp; company</button><span id="liStatus" class="muted"></span></div>` : ''}
+    <label>Location</label><div class="row"><input data-f="location" value="${esc(p.location || "")}" placeholder="City, e.g. New York, NY">${p.location ? `<a class="btn" href="https://www.google.com/maps/search/${encodeURIComponent(p.location)}" target="_blank" rel="noopener" style="flex:0">Map</a>` : ""}</div>
     <label>Email</label><input data-f="email" value="${esc(p.email)}">
     <label>Notes</label><textarea data-f="notes" rows="3">${esc(p.notes)}</textarea>
     <h3 style="margin:16px 0 0">Customize</h3>
@@ -437,11 +438,11 @@ setInterval(updateReach, 36e5); // a tab left open overnight still rolls over to
 function showAll(q = '') {
   selected = null; picking = false; picks.clear();
   const s = q.toLowerCase(), list = [...state.people].sort((a, b) => a.name.localeCompare(b.name))
-    .filter(p => !s || [p.name, p.company, p.title, p.email, ...p.tags, ...p.groups].join(' ').toLowerCase().includes(s));
+    .filter(p => !s || [p.name, p.company, p.title, p.location, p.email, ...p.tags, ...p.groups].join(' ').toLowerCase().includes(s));
   panel.innerHTML = `<button class="x" data-close>×</button><h2>Everyone (${state.people.length})</h2>
-    <input id="allFilter" placeholder="Filter by name, company, circle, tag…" value="${esc(q)}">
+    <input id="allFilter" placeholder="Filter by name, company, city, circle, tag…" value="${esc(q)}">
     ${list.map(p => `<div class="item" data-id="${p.id}"><b>${esc(p.name)}</b> <span class="muted">${esc([p.title, p.company].filter(Boolean).join(' @ '))}</span>
-      <div class="muted">${esc(p.groups.join(' + '))} · last reached out ${ago(p.lastContact)}</div></div>`).join('') || '<p class="muted">Nobody matches.</p>'}`;
+      <div class="muted">${p.location ? `📍 ${esc(p.location)} · ` : ''}${esc(p.groups.join(' + '))} · last reached out ${ago(p.lastContact)}</div></div>`).join('') || '<p class="muted">Nobody matches.</p>'}`;
   panel.classList.add('open');
 }
 $('everyone').onclick = () => showAll();
@@ -449,6 +450,50 @@ panel.addEventListener('input', e => {
   if (e.target.id !== 'allFilter') return;
   const pos = e.target.selectionStart; showAll(e.target.value);
   const f = $('allFilter'); f.focus(); f.setSelectionRange(pos, pos);
+});
+
+// ---------- Map: everyone by city (Leaflet + OpenStreetMap, loaded on first open) ----------
+const GEO_KEY = 'peoplepark-geo', geo = JSON.parse(localStorage.getItem(GEO_KEY) || '{}'); // city → [lat, lng] or null
+let L_, map, mapLayer;
+async function showMap() {
+  select(null); $('mapView').hidden = false;
+  if (!L_) {
+    document.head.insertAdjacentHTML('beforeend', '<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">');
+    L_ = await import('https://unpkg.com/leaflet@1.9.4/dist/leaflet-src.esm.js');
+    map = L_.map('mapEl', { worldCopyJump: true }).setView([30, -40], 2);
+    L_.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '© OpenStreetMap' }).addTo(map);
+    mapLayer = L_.layerGroup().addTo(map);
+  }
+  map.invalidateSize();
+  const byCity = new Map();
+  for (const p of state.people) { const c = (p.location || '').trim(); if (c) byCity.set(c.toLowerCase(), [...(byCity.get(c.toLowerCase()) || []), p]); }
+  const status = $('mapStatus'), todo = [...byCity.keys()].filter(c => !(c in geo));
+  for (let i = 0; i < todo.length; i++) { // ponytail: Nominatim allows ~1 lookup/sec; fine for a personal rolodex, cached forever after
+    status.textContent = `Finding cities ${i + 1}/${todo.length}…`;
+    try { const r = await (await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(todo[i])}`)).json(); geo[todo[i]] = r[0] ? [+r[0].lat, +r[0].lon] : null; }
+    catch { break; } // offline: show what we have
+    localStorage.setItem(GEO_KEY, JSON.stringify(geo));
+    if (i < todo.length - 1) await new Promise(r => setTimeout(r, 1100));
+  }
+  mapLayer.clearLayers();
+  const pts = [], lost = [];
+  for (const [c, ps] of byCity) {
+    if (!geo[c]) { lost.push(ps[0].location); continue; }
+    pts.push(geo[c]);
+    L_.circleMarker(geo[c], { radius: 8 + Math.sqrt(ps.length) * 4, color: '#2d2a32', weight: 3, fillColor: '#ff7a59', fillOpacity: .9 })
+      .bindTooltip(String(ps.length), { permanent: true, direction: 'center', className: 'mapCount' })
+      .bindPopup(`<b>${esc(ps[0].location)}</b> (${ps.length})<br>${ps.map(p => `<a href="#" data-mapgo="${p.id}">${esc(p.name)}</a>`).join('<br>')}`)
+      .addTo(mapLayer);
+  }
+  if (pts.length) map.fitBounds(pts, { padding: [40, 40], maxZoom: 10 });
+  const none = state.people.length - [...byCity.values()].flat().length;
+  status.textContent = [`${pts.length} ${pts.length === 1 ? 'city' : 'cities'}`, none && `${none} people without a location`, lost.length && `couldn't find: ${lost.join(', ')}`].filter(Boolean).join(' · ');
+}
+$('mapBtn').onclick = showMap;
+$('mapView').addEventListener('click', e => {
+  if (e.target.id === 'mapClose') $('mapView').hidden = true;
+  const id = e.target.dataset.mapgo; if (!id) return;
+  e.preventDefault(); $('mapView').hidden = true; const p = byId(id); if (p) { focusOn(p); select(p); }
 });
 
 let lastSuggest = [];
@@ -498,14 +543,15 @@ async function claude(prompt, { model = state.settings.model || DEFAULT_MODEL, t
 async function lookupLinkedIn(p) {
   const el = panel.querySelector('#liStatus'); if (el) el.textContent = 'Looking them up…';
   try {
-    const x = await claude(`Find the current job title and company of the person with this LinkedIn profile: ${p.linkedin}${p.name !== 'New friend' ? ` (name: ${p.name})` : ''}.
+    const x = await claude(`Find the current job title, company, and city of the person with this LinkedIn profile: ${p.linkedin}${p.name !== 'New friend' ? ` (name: ${p.name})` : ''}.
 Search the web (LinkedIn's public profile, company pages, news). Only report what a source supports; use "" when unsure.
-Reply with only JSON: {"name":"Full Name","title":"Job title","company":"Company"}`,
+Reply with only JSON: {"name":"Full Name","title":"Job title","company":"Company","location":"City, State or Country"}`,
       { model: DEFAULT_MODEL, effort: 'low', tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 3 }] });
     const filled = [];
     if (x.name && (!p.name || p.name === 'New friend' || p.name === nameFromLinkedIn(p.linkedin))) { p.name = x.name; filled.push('name'); }
     if (x.title && !p.title) { p.title = x.title; filled.push('title'); }
     if (x.company && !p.company) { p.company = x.company; filled.push('company'); }
+    if (x.location && !p.location) { p.location = x.location; filled.push("location"); }
     save(); if (selected === p) select(p);
     toast(filled.length ? `Filled in ${filled.join(', ')} for ${p.name}` : `Couldn't find a current title for ${p.name}`);
   } catch (err) { toast(err.message); if (el) el.textContent = ''; }
@@ -546,7 +592,7 @@ async function aiSuggest(btn) {
   btn.textContent = 'Thinking…'; btn.disabled = true;
   try {
     const pool = [...state.people].sort((a, b) => (status(b) === 'overdue') - (status(a) === 'overdue') || (b.nudgeDays ? 1 : 0) - (a.nudgeDays ? 1 : 0)).slice(0, 300);
-    const lines = pool.map((p, i) => { const d = daysSince(p.lastContact); return `${i}. ${p.name} | ${p.groups.join('+')} | knows ${p.knows.length} others in my park${p.introducedBy ? `, introduced by ${byId(p.introducedBy)?.name}` : ''} | ${p.tags.join(',')} | ${p.title} @ ${p.company} | last contact: ${d === Infinity ? 'never' : d + 'd'} | goal: every ${p.nudgeDays || '-'}d${daysToBirthday(p.birthday) !== null ? ` | birthday in ${daysToBirthday(p.birthday)}d` : ''}${p.events.filter(e => daysToEvent(e) >= -7 && daysToEvent(e) <= 30).map(e => ` | ${e.what || "date"} ${inDays(daysToEvent(e))}`).join("")} | ${p.howMet} ${p.notes.slice(0, 150)}`; }).join('\n');
+    const lines = pool.map((p, i) => { const d = daysSince(p.lastContact); return `${i}. ${p.name} | ${p.groups.join('+')} | knows ${p.knows.length} others in my park${p.introducedBy ? `, introduced by ${byId(p.introducedBy)?.name}` : ''} | ${p.tags.join(',')} | ${p.title} @ ${p.company}${p.location ? ` in ${p.location}` : ''} | last contact: ${d === Infinity ? 'never' : d + 'd'} | goal: every ${p.nudgeDays || '-'}d${daysToBirthday(p.birthday) !== null ? ` | birthday in ${daysToBirthday(p.birthday)}d` : ''}${p.events.filter(e => daysToEvent(e) >= -7 && daysToEvent(e) <= 30).map(e => ` | ${e.what || "date"} ${inDays(daysToEvent(e))}`).join("")} | ${p.howMet} ${p.notes.slice(0, 150)}`; }).join('\n');
     const res = await claude(`${about()}Today is ${new Date().toDateString()}. Pick the 5 people I should reach out to this week, balancing how overdue they are, how close the relationship is, and how useful a catch-up would be right now. A birthday in the next 7 days, or a date coming up or just past (an interview, launch, anniversary), is a great reason to reach out: include those people and say so. Mix personal and professional.
 Reply with only JSON: [{"i":0,"why":"one short sentence"}]
 

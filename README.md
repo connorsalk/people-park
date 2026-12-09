@@ -10,6 +10,7 @@ A little park where everyone in your life walks around inside a Venn diagram of 
 - **Birthdays:** add one on a person's card (year optional). A balloon appears over them the week before and a cake on the day. *Reach out → Add birthdays & dates to my calendar* downloads a calendar file with reminders the day before.
 - **Dates to remember:** log specific events on a person's card (an interview, a launch, a follow-up), one-off or every year.
 - **Everyone** opens your whole rolodex as an A–Z list you can filter by name, company, circle, or tag.
+- **Map** shows everyone with a location on a world map, one bubble per city; click a bubble to see who's there.
 - **Reach out** lists birthdays and dates in the next 30 days and who's overdue; **AI: suggest 5** picks who to contact this week.
 
 ## Privacy
