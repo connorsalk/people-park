@@ -60,4 +60,48 @@ export function extractJSON(text) {
   return JSON.parse(m[0]);
 }
 
-export const safeUrl = u => /^https?:\/\//i.test(u || '') ? u : '';
+// Venn layout: one circle per group, sized by members. Circles that share people are
+// pulled into overlap (more shared = deeper overlap); unrelated circles are pushed apart.
+// ponytail: O(groups² × 400) springs, fine for dozens of groups; use a real force lib past ~200.
+export function vennLayout(people, order = [], prev = []) {
+  const names = [...new Set(people.flatMap(p => p.groups))]
+    .sort((a, b) => ((order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99)) || a.localeCompare(b));
+  const n = {}, shared = {};
+  for (const p of people) {
+    for (const g of p.groups) n[g] = (n[g] || 0) + 1;
+    for (const a of p.groups) for (const b of p.groups) if (a < b) shared[a + '|' + b] = (shared[a + '|' + b] || 0) + 1;
+  }
+  const old = new Map(prev.map(s => [s.g, s])), R = 60 + names.length * 70;
+  const sets = names.map((g, i) => {
+    const a = i / names.length * Math.PI * 2, o = old.get(g);
+    return { g, n: n[g], r: 80 + Math.sqrt(n[g]) * 32, x: o?.x ?? Math.cos(a) * R, y: o?.y ?? Math.sin(a) * R };
+  });
+  for (let it = 0; it < 400; it++) {
+    const k = 0.2 * (1 - it / 400) + 0.02;
+    for (let i = 0; i < sets.length; i++) for (let j = i + 1; j < sets.length; j++) {
+      const A = sets[i], B = sets[j], s = shared[[A.g, B.g].sort().join('|')] || 0;
+      const dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy) || 0.01;
+      const want = s ? Math.max(Math.abs(A.r - B.r) + 30, (A.r + B.r) * (0.8 - Math.min(0.4, s / Math.min(A.n, B.n) * 0.6))) : A.r + B.r + 50;
+      if (!s && d > want) continue;
+      const f = (d - want) / d * k * 0.5;
+      A.x += dx * f; A.y += dy * f; B.x -= dx * f; B.y -= dy * f;
+    }
+    for (const S of sets) { S.x *= 0.998; S.y *= 0.998; } // gentle gravity keeps islands close
+  }
+  return sets;
+}
+
+// A random spot inside all of this person's circles and outside every other circle.
+export function spotIn(sets, groups, rand = Math.random) {
+  const mine = sets.filter(s => groups.includes(s.g)), others = sets.filter(s => !groups.includes(s.g));
+  if (!mine.length) return { x: 0, y: 0 };
+  const ax = mine.reduce((t, s) => t + s.x, 0) / mine.length, ay = mine.reduce((t, s) => t + s.y, 0) / mine.length;
+  const reach = Math.min(...mine.map(s => s.r));
+  for (let i = 0; i < 40; i++) {
+    const a = rand() * Math.PI * 2, d = Math.sqrt(rand()) * reach, x = ax + Math.cos(a) * d, y = ay + Math.sin(a) * d;
+    if (mine.every(s => Math.hypot(x - s.x, y - s.y) < s.r - 16) && others.every(s => Math.hypot(x - s.x, y - s.y) > s.r + 8)) return { x, y };
+  }
+  return { x: ax, y: ay };
+}
+
+export const safeUrl =u => /^https?:\/\//i.test(u || '') ? u : '';

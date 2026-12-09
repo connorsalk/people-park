@@ -1,6 +1,6 @@
 # People Park
 
-A little park where everyone in your life walks around, grouped by how you know them (Family, Close friends, Friends from work, Work, School, Community). People you're overdue to reach out to frown and show a red **!**.
+A little park where everyone in your life walks around inside a Venn diagram of how you know them. Each circle is a group (Family, Close friends, Work, School, or your own like "UCSD Rowing"). Circles that share people overlap, and those people stand in the overlap. Lines show who knows who, and gold dashed lines show who introduced you. People you're overdue to reach out to frown and show a red **!**.
 
 **Use it:** https://connorsalk.github.io/people-park/ (anyone can open it and start their own park from scratch).
 

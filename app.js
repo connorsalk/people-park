@@ -1,4 +1,4 @@
-import { parseLinkedIn, daysSince, status, hash, extractJSON, safeUrl } from './lib.js';
+import { parseLinkedIn, daysSince, status, hash, extractJSON, safeUrl, vennLayout, spotIn } from './lib.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -21,41 +21,46 @@ function randomLook(seed) {
   return { skin: pick(SKINS, 0), hair: pick(HAIRS, 3), hairColor: pick(HAIRC, 6), shirt: pick(CLOTHES, 9), pants: pick(['#3b3f5c', '#5a4632', '#2e5d8a', '#777'], 12), hat: (h >>> 15) % 5 === 0 ? pick(HATS.slice(1), 17) : 'none', glasses: (h >>> 20) % 4 === 0 };
 }
 function newPerson(o = {}) {
-  return { id: uid(), name: 'New friend', group: 'Other', tags: [], company: '', title: '', linkedin: '', email: '', howMet: '', notes: '', nudgeDays: 30, lastContact: null, log: [], ...o, look: o.look || randomLook(o.name || uid()) };
+  return { id: uid(), name: 'New friend', groups: ['Other'], knows: [], introducedBy: null, tags: [], company: '', title: '', linkedin: '', email: '', howMet: '', notes: '', nudgeDays: 30, lastContact: null, log: [], ...o, look: o.look || randomLook(o.name || uid()) };
 }
+// v1 people had a single `group`; now everyone has `groups` (a person can be in several circles).
+function migrate(p) {
+  if (!p.groups?.length) p.groups = [p.group || 'Other'];
+  delete p.group; p.knows ||= []; p.introducedBy ??= null; return p;
+}
+state.people.forEach(migrate);
+const byId = id => state.people.find(p => p.id === id);
+const colorOf = g => GROUND[g] || `hsl(${hash(g) % 360} 70% 78%)`;
+const allGroups = () => [...new Set([...GROUPS, ...state.people.flatMap(p => p.groups)])];
 
 // ---------- world layout & motion ----------
 const cv = $('world'); let ctx = cv.getContext('2d');
-let zones = [], rt = new Map(), cam = { x: 0, y: 0, z: 1 }, selected = null, hover = null, filter = '';
+let sets = [], rt = new Map(), cam = { x: 0, y: 0, z: 1 }, selected = null, hover = null, filter = '';
 
 function layout() {
-  const counts = GROUPS.map(g => state.people.filter(p => p.group === g).length);
-  const used = GROUPS.filter((g, i) => counts[i]);
-  const S = Math.max(380, Math.ceil(Math.sqrt(Math.max(1, ...counts))) * 70);
-  const cols = Math.ceil(Math.sqrt(used.length));
-  zones = used.map((g, i) => ({ g, x: (i % cols) * (S + 90), y: Math.floor(i / cols) * (S + 90), s: S }));
+  sets = vennLayout(state.people, GROUPS, sets);
   for (const p of state.people) {
-    const z = zones.find(z => z.g === p.group), r = rt.get(p.id);
-    if (!r || r.zone.g !== z.g) rt.set(p.id, { ...spot(z), zone: z, wait: Math.random() * 3, phase: Math.random() * 6, at: true });
-    else r.zone = z; // zone resized: keep walking, new targets land in the new bounds
+    const s = spotIn(sets, p.groups), r = rt.get(p.id);
+    if (!r) rt.set(p.id, { ...s, wait: Math.random() * 3, phase: Math.random() * 6, at: true });
+    else Object.assign(r, { tx: s.x, ty: s.y, at: false }); // circles moved: walk to the new spot
   }
-  for (const id of rt.keys()) if (!state.people.some(p => p.id === id)) rt.delete(id);
+  for (const id of rt.keys()) if (!byId(id)) rt.delete(id);
   $('empty').style.display = state.people.length ? 'none' : '';
   updateReach();
 }
-const spot = z => ({ x: z.x + 40 + Math.random() * (z.s - 80), y: z.y + 70 + Math.random() * (z.s - 110) });
 
 function fit() {
-  if (!zones.length) return;
-  const w = Math.max(...zones.map(z => z.x + z.s)), h = Math.max(...zones.map(z => z.y + z.s));
-  cam.z = Math.min(innerWidth / (w + 120), (innerHeight - 90) / (h + 120), 1.5);
-  cam.x = w / 2 - innerWidth / 2 / cam.z; cam.y = h / 2 - (innerHeight + 60) / 2 / cam.z;
+  if (!sets.length) return;
+  const x0 = Math.min(...sets.map(s => s.x - s.r)), x1 = Math.max(...sets.map(s => s.x + s.r));
+  const y0 = Math.min(...sets.map(s => s.y - s.r)), y1 = Math.max(...sets.map(s => s.y + s.r));
+  cam.z = Math.min(innerWidth / (x1 - x0 + 80), (innerHeight - 90) / (y1 - y0 + 80), 1.6);
+  cam.x = (x0 + x1) / 2 - innerWidth / 2 / cam.z; cam.y = (y0 + y1) / 2 - (innerHeight + 70) / 2 / cam.z;
 }
 
 function update(dt) {
   for (const p of state.people) {
     const r = rt.get(p.id); if (!r || p === selected) continue;
-    if (r.at) { if ((r.wait -= dt) <= 0) { const s = spot(r.zone); r.tx = s.x; r.ty = s.y; r.at = false; } continue; }
+    if (r.at) { if ((r.wait -= dt) <= 0) { const s = spotIn(sets, p.groups); r.tx = s.x; r.ty = s.y; r.at = false; } continue; }
     const dx = r.tx - r.x, dy = r.ty - r.y, d = Math.hypot(dx, dy), v = 28 * dt;
     if (d < v) { r.at = true; r.wait = 1 + Math.random() * 4; } else { r.x += dx / d * v; r.y += dy / d * v; r.phase += dt * 10; r.dir = Math.sign(dx) || r.dir; }
   }
@@ -64,19 +69,44 @@ function update(dt) {
 // ---------- drawing ----------
 function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
 
-function drawZone(z) {
-  ctx.fillStyle = GROUND[z.g]; rr(z.x, z.y, z.s, z.s, 40); ctx.fill();
-  ctx.lineWidth = 4; ctx.strokeStyle = '#0002'; ctx.stroke();
-  const h = hash(z.g);
-  for (let i = 0; i < 6; i++) { // trees around the edge
-    const a = ((h >>> i) % 360) / 57.3 + i, tx = z.x + z.s / 2 + Math.cos(a) * z.s * .47, ty = z.y + z.s / 2 + Math.sin(a) * z.s * .47;
-    ctx.fillStyle = '#7a5230'; ctx.fillRect(tx - 4, ty - 6, 8, 16);
-    ctx.fillStyle = '#3f9b4b'; ctx.beginPath(); ctx.arc(tx, ty - 16, 18, 0, 7); ctx.fill();
+function drawSets() {
+  for (const s of sets) { // trees just outside each circle, unless another circle is there
+    const h = hash(s.g);
+    for (let i = 0; i < 5; i++) {
+      const a = ((h >>> (i * 3)) % 628) / 100, tx = s.x + Math.cos(a) * (s.r + 30), ty = s.y + Math.sin(a) * (s.r + 30);
+      if (sets.some(o => Math.hypot(tx - o.x, ty - o.y) < o.r + 20)) continue;
+      ctx.fillStyle = '#7a5230'; ctx.fillRect(tx - 4, ty - 6, 8, 16);
+      ctx.fillStyle = '#3f9b4b'; ctx.beginPath(); ctx.arc(tx, ty - 16, 18, 0, 7); ctx.fill();
+    }
   }
-  ctx.fillStyle = '#fffdf7'; ctx.strokeStyle = '#2d2a32'; ctx.lineWidth = 3;
-  ctx.font = 'bold 22px ui-rounded, system-ui'; const w = ctx.measureText(z.g).width + 28;
-  rr(z.x + z.s / 2 - w / 2, z.y + 14, w, 36, 10); ctx.fill(); ctx.stroke();
-  ctx.fillStyle = '#2d2a32'; ctx.textAlign = 'center'; ctx.fillText(z.g, z.x + z.s / 2, z.y + 40);
+  ctx.globalAlpha = 0.55; // translucent so overlaps show as darker Venn lenses
+  for (const s of sets) { ctx.fillStyle = colorOf(s.g); ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 7); ctx.fill(); }
+  ctx.globalAlpha = 1; ctx.lineWidth = 3; ctx.strokeStyle = '#2d2a3255';
+  for (const s of sets) { ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 7); ctx.stroke(); }
+  ctx.font = 'bold 18px ui-rounded, system-ui'; ctx.textAlign = 'center';
+  for (const s of sets) {
+    const label = `${s.g} · ${s.n}`, w = ctx.measureText(label).width + 22, y = s.y - s.r - 16;
+    ctx.fillStyle = colorOf(s.g); ctx.strokeStyle = '#2d2a32'; rr(s.x - w / 2, y - 14, w, 28, 9); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#2d2a32'; ctx.fillText(label, s.x, y + 6);
+  }
+}
+
+// "knows" = soft line; "introduced by" = dashed gold line. Lines for the selected/hovered person stand out.
+function drawLinks() {
+  const focus = selected || hover, few = state.people.length < 150;
+  const line = (a, b, intro) => {
+    const ra = rt.get(a.id), rb = rt.get(b.id); if (!ra || !rb) return;
+    const on = focus && (a === focus || b === focus);
+    if (!on && !few) return;
+    ctx.globalAlpha = on ? 0.9 : 0.25; ctx.lineWidth = on ? 3 : 2;
+    ctx.strokeStyle = intro ? '#e0a100' : '#2d2a32'; ctx.setLineDash(intro ? [8, 6] : []);
+    ctx.beginPath(); ctx.moveTo(ra.x, ra.y - 22); ctx.lineTo(rb.x, rb.y - 22); ctx.stroke();
+  };
+  for (const p of state.people) {
+    for (const id of p.knows) { const q = byId(id); if (q && p.id < q.id) line(p, q, false); }
+    const i = p.introducedBy && byId(p.introducedBy); if (i) line(i, p, true);
+  }
+  ctx.setLineDash([]); ctx.globalAlpha = 1;
 }
 
 function drawPerson(p, x, y, phase = 0, moving = false, big = 1) {
@@ -116,11 +146,11 @@ function draw() {
   if (cv.width !== innerWidth * dpr) { cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#8fd18b'; ctx.fillRect(0, 0, innerWidth, innerHeight);
   ctx.setTransform(dpr * cam.z, 0, 0, dpr * cam.z, -cam.x * cam.z * dpr, -cam.y * cam.z * dpr);
-  zones.forEach(drawZone);
+  drawSets(); drawLinks();
   const f = filter.toLowerCase();
   const list = state.people.filter(p => rt.get(p.id)).sort((a, b) => rt.get(a.id).y - rt.get(b.id).y);
   for (const p of list) {
-    const r = rt.get(p.id), match = !f || (p.name + ' ' + p.company + ' ' + p.tags.join(' ')).toLowerCase().includes(f);
+    const r = rt.get(p.id), match = !f || [p.name, p.company, ...p.tags, ...p.groups].join(' ').toLowerCase().includes(f);
     ctx.globalAlpha = match ? 1 : .2;
     if (p === selected) { ctx.strokeStyle = '#ff7a59'; ctx.lineWidth = 4; ctx.beginPath(); ctx.ellipse(r.x, r.y + 2, 20, 7, 0, 0, 7); ctx.stroke(); }
     drawPerson(p, r.x, r.y, r.phase, !r.at && p !== selected);
@@ -182,7 +212,16 @@ function select(p) {
       ${p.email ? `<a class="btn" href="mailto:${esc(p.email)}" style="flex:0">Email</a>` : ''}
     </div>
     <label>Name</label><input data-f="name" value="${esc(p.name)}">
-    <label>How you know them</label><select data-f="group">${opts(GROUPS, p.group)}</select>
+    <label>Circles (how you know them — pick all that fit)</label>
+    <div>${allGroups().map(g => `<span class="chip ${p.groups.includes(g) ? 'on' : ''}" data-group="${esc(g)}" style="--c:${colorOf(g)}">${esc(g)}</span>`).join('')}</div>
+    <input id="newCircle" placeholder="+ New circle (e.g. UCSD Rowing), press Enter" style="margin-top:6px">
+    <label>Knows</label>
+    <div>${p.knows.map(byId).filter(Boolean).map(q => `<span class="chip on" data-go="${q.id}">${esc(q.name)} <b data-unknow="${q.id}">×</b></span>`).join('') || '<span class="muted">Nobody linked yet</span>'}</div>
+    <input id="addKnows" list="names" placeholder="+ Add someone they know">
+    <label>Introduced to you by</label>
+    ${p.introducedBy && byId(p.introducedBy) ? `<span class="chip on" data-go="${p.introducedBy}">${esc(byId(p.introducedBy).name)} <b data-unintro>×</b></span>` : `<input id="setIntro" list="names" placeholder="Who introduced you?">`}
+    ${(() => { const kids = state.people.filter(q => q.introducedBy === p.id); return kids.length ? `<label>Introduced you to</label><div>${kids.map(q => `<span class="chip" data-go="${q.id}">${esc(q.name)}</span>`).join('')}</div>` : ''; })()}
+    <datalist id="names">${state.people.filter(q => q !== p).map(q => `<option value="${esc(q.name)}">`).join('')}</datalist>
     <label>Story (how you met, what you share)</label><textarea data-f="howMet" rows="2">${esc(p.howMet)}</textarea>
     <label>Tags (comma separated)</label><input data-f="tags" value="${esc(p.tags.join(', '))}">
     <label>Check in every … days (0 = never)</label><input data-f="nudgeDays" type="number" min="0" value="${p.nudgeDays || 0}">
@@ -214,7 +253,7 @@ function portrait() {
   const c = $('portrait'); if (!c || !selected) return;
   const pc = c.getContext('2d'), keep = ctx; pc.clearRect(0, 0, 120, 120);
   pc.save(); pc.scale(2, 2); ctx = pc; // reuse drawPerson on the portrait canvas
-  try { drawPerson(selected, 28, 58, 0, false, 0.75); } finally { ctx = keep; pc.restore(); }
+  try { drawPerson(selected, 28, 52, 0, false, 0.75); } finally { ctx = keep; pc.restore(); }
 }
 
 panel.addEventListener('input', e => {
@@ -222,11 +261,43 @@ panel.addEventListener('input', e => {
   if (t.dataset.f) {
     const f = t.dataset.f;
     p[f] = f === 'tags' ? t.value.split(',').map(s => s.trim()).filter(Boolean) : f === 'nudgeDays' ? Math.max(0, +t.value || 0) : t.value;
-    if (f === 'group') layout();
     if (f === 'nudgeDays') updateReach();
   }
   if (t.dataset.look) { p.look[t.dataset.look] = t.type === 'checkbox' ? t.checked : t.value; portrait(); }
   save();
+});
+const findByName = v => state.people.find(q => q !== selected && q.name.toLowerCase() === v.trim().toLowerCase());
+function link(a, b, on) { // "knows" is mutual
+  a.knows = a.knows.filter(id => id !== b.id); b.knows = b.knows.filter(id => id !== a.id);
+  if (on) { a.knows.push(b.id); b.knows.push(a.id); }
+}
+panel.addEventListener('change', e => {
+  const p = selected, t = e.target; if (!p) return;
+  if (t.id === 'addKnows' || t.id === 'setIntro') {
+    const q = findByName(t.value); if (!q) return toast(`No one named "${t.value}" in your park yet`);
+    if (t.id === 'addKnows') link(p, q, true);
+    else { p.introducedBy = q.id; link(p, q, true); }
+    save(); select(p);
+  }
+});
+panel.addEventListener('keydown', e => {
+  if (e.target.id !== 'newCircle' || e.key !== 'Enter' || !selected) return;
+  const g = e.target.value.trim(); if (!g) return;
+  const p = selected; if (!p.groups.includes(g)) p.groups = [...p.groups.filter(x => x !== 'Other'), g];
+  save(); layout(); select(p);
+});
+panel.addEventListener('click', e => {
+  const t = e.target, p = selected; if (!p) return;
+  const chip = t.closest('[data-group]');
+  if (chip) {
+    const g = chip.dataset.group, has = p.groups.includes(g);
+    p.groups = has ? p.groups.filter(x => x !== g) : [...p.groups.filter(x => x !== 'Other'), g];
+    if (!p.groups.length) p.groups = ['Other'];
+    save(); layout(); return select(p);
+  }
+  if (t.dataset.unknow) { const q = byId(t.dataset.unknow); if (q) link(p, q, false); save(); return select(p); }
+  if (t.dataset.unintro !== undefined) { p.introducedBy = null; save(); return select(p); }
+  const go = t.closest('[data-go]'); if (go) { const q = byId(go.dataset.go); if (q) { focusOn(q); select(q); } }
 });
 panel.addEventListener('click', e => {
   const a = e.target.dataset.act, p = selected; if (!a) return;
@@ -242,7 +313,7 @@ function updateReach() { $('reach').textContent = `Reach out (${overdue().length
 let lastSuggest = [];
 function showReach() {
   selected = null;
-  const item = (p, why) => `<div class="item" data-id="${p.id}"><b>${esc(p.name)}</b> <span class="muted">${esc(p.group)} · ${ago(p.lastContact)}</span>${why ? `<div class="muted">${esc(why)}</div>` : ''}</div>`;
+  const item = (p, why) => `<div class="item" data-id="${p.id}"><b>${esc(p.name)}</b> <span class="muted">${esc(p.groups.join(' + '))} · ${ago(p.lastContact)}</span>${why ? `<div class="muted">${esc(why)}</div>` : ''}</div>`;
   const od = overdue();
   panel.innerHTML = `<button class="x" data-close>×</button><h2>Who to reach out to</h2>
     <button class="hot" id="suggestBtn">AI: suggest 5 for this week</button>
@@ -281,15 +352,17 @@ $('aiSort').onclick = async () => {
       btn.textContent = `Sorting ${i}/${todo.length}…`;
       const batch = todo.slice(i, i + 80);
       const lines = batch.map((p, j) => `${j}. ${p.name} | ${p.title} @ ${p.company} | how met: ${p.howMet} | notes: ${p.notes.slice(0, 200)}`).join('\n');
-      const res = await claude(`${about()}Sort each person in my network into exactly one group: ${GROUPS.join(', ')}.
-"Work" = professional contacts. "Friends from work" only if notes suggest a real friendship. Same last name as me likely means Family only if notes agree. When unsure, use "Other".
-Also give 1-3 short lowercase tags (industry, role type, or context, e.g. "fintech", "founder", "investor", "ucsd") and a check-in cadence nudgeDays (14 for family/close friends, 30-60 for key work relationships, 90 for loose ties, 0 for people I probably don't need to keep up with).
-Reply with only JSON: [{"i":0,"group":"Work","tags":["fintech"],"nudgeDays":90}, ...]
+      const res = await claude(`${about()}Put each person in my network into one or more circles, like a Venn diagram of how I know them.
+Base circles: ${GROUPS.join(', ')}. "Work" = professional contacts. "Friends from work" only if notes suggest a real friendship. Same last name as me likely means Family only if notes agree. When unsure, use "Other" alone.
+Also add a specific shared-context circle when it clearly applies, such as a company or school we were both at according to "About me" (e.g. "AlphaSights", "UC San Diego"). Reuse these existing circle names when they fit: ${allGroups().join(', ')}.
+Also give 1-3 short lowercase tags (industry, role type, e.g. "fintech", "founder", "investor") and a check-in cadence nudgeDays (14 for family/close friends, 30-60 for key work relationships, 90 for loose ties, 0 for people I probably don't need to keep up with).
+Reply with only JSON: [{"i":0,"groups":["Work","AlphaSights"],"tags":["fintech"],"nudgeDays":90}, ...]
 
 ${lines}`);
       for (const x of res) {
         const p = batch[x.i]; if (!p) continue;
-        if (GROUPS.includes(x.group)) p.group = x.group;
+        const gs = (x.groups || []).filter(g => typeof g === 'string' && g.trim()).map(g => g.trim().slice(0, 40));
+        if (gs.length) p.groups = [...new Set(gs.length > 1 ? gs.filter(g => g !== 'Other') : gs)];
         p.tags = [...new Set([...p.tags, ...(x.tags || [])])];
         if (!p.nudgeDays && x.nudgeDays) p.nudgeDays = x.nudgeDays;
         p.aiSorted = true;
@@ -304,7 +377,7 @@ async function aiSuggest(btn) {
   btn.textContent = 'Thinking…'; btn.disabled = true;
   try {
     const pool = [...state.people].sort((a, b) => (status(b) === 'overdue') - (status(a) === 'overdue') || (b.nudgeDays ? 1 : 0) - (a.nudgeDays ? 1 : 0)).slice(0, 300);
-    const lines = pool.map((p, i) => { const d = daysSince(p.lastContact); return `${i}. ${p.name} | ${p.group} | ${p.tags.join(',')} | ${p.title} @ ${p.company} | last contact: ${d === Infinity ? 'never' : d + 'd'} | goal: every ${p.nudgeDays || '-'}d | ${p.howMet} ${p.notes.slice(0, 150)}`; }).join('\n');
+    const lines = pool.map((p, i) => { const d = daysSince(p.lastContact); return `${i}. ${p.name} | ${p.groups.join('+')} | knows ${p.knows.length} others in my park${p.introducedBy ? `, introduced by ${byId(p.introducedBy)?.name}` : ''} | ${p.tags.join(',')} | ${p.title} @ ${p.company} | last contact: ${d === Infinity ? 'never' : d + 'd'} | goal: every ${p.nudgeDays || '-'}d | ${p.howMet} ${p.notes.slice(0, 150)}`; }).join('\n');
     const res = await claude(`${about()}Today is ${new Date().toDateString()}. Pick the 5 people I should reach out to this week, balancing how overdue they are, how close the relationship is, and how useful a catch-up would be right now. Mix personal and professional.
 Reply with only JSON: [{"i":0,"why":"one short sentence"}]
 
@@ -315,7 +388,7 @@ ${lines}`);
 }
 
 // ---------- toolbar ----------
-function addPerson() { const p = newPerson(); state.people.push(p); save(); layout(); if (zones.length === 1) fit(); focusOn(p); select(p); panel.querySelector('[data-f=name]').select(); }
+function addPerson() { const p = newPerson(); state.people.push(p); save(); layout(); if (sets.length === 1) fit(); focusOn(p); select(p); panel.querySelector('[data-f=name]').select(); }
 $('add').onclick = $('emptyAdd').onclick = addPerson;
 $('importLi').onclick = $('emptyLi').onclick = () => $('csvFile').click();
 $('csvFile').onchange = async e => {
@@ -330,9 +403,13 @@ $('csvFile').onchange = async e => {
   } catch (err) { toast(err.message); }
 };
 $('sample').onclick = () => {
-  const s = [['Mom', 'Family', 14, 40], ['Jamie Rivera', 'Close friends', 30, 45], ['Priya Shah', 'Friends from work', 45, 10], ['Alex Chen', 'Work', 60, 90], ['Sam Okafor', 'School', 90, 20], ['Taylor Brooks', 'Work', 60, 5]];
-  state.people.push(...s.map(([name, group, nudgeDays, d]) => newPerson({ name, group, nudgeDays, lastContact: new Date(Date.now() - d * 864e5).toISOString(), tags: ['sample'] })));
-  save(); layout(); fit();
+  const s = [['Mom', ['Family'], 14, 40], ['Cousin Riley', ['Family', 'Close friends'], 30, 12], ['Jamie Rivera', ['Close friends', 'School'], 30, 45], ['Sam Okafor', ['School'], 90, 20],
+    ['Priya Shah', ['Work', 'Close friends'], 45, 10], ['Alex Chen', ['Work'], 60, 90], ['Taylor Brooks', ['Work'], 60, 5], ['Jordan Lee', ['Community'], 0, 200]];
+  const ps = s.map(([name, groups, nudgeDays, d]) => newPerson({ name, groups, nudgeDays, lastContact: new Date(Date.now() - d * 864e5).toISOString(), tags: ['sample'] }));
+  const [mom, riley, jamie, sam, priya, alex, taylor, jordan] = ps;
+  link(mom, riley, true); link(jamie, sam, true); link(priya, alex, true); link(alex, taylor, true); link(jamie, priya, true);
+  sam.introducedBy = jamie.id; jordan.introducedBy = priya.id; link(priya, jordan, true);
+  state.people.push(...ps); save(); layout(); fit();
 };
 $('search').oninput = e => { filter = e.target.value; const f = filter.toLowerCase(); const m = f && state.people.filter(p => p.name.toLowerCase().includes(f)); if (m?.length === 1) focusOn(m[0]); };
 
@@ -349,7 +426,7 @@ $('jsonFile').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try { const d = JSON.parse(await f.text()); if (!Array.isArray(d.people)) throw new Error('Not a People Park backup');
     if (!confirm(`Replace your park with ${d.people.length} people from this backup?`)) return;
-    state = { people: d.people.map(p => newPerson(p)), settings: { ...state.settings, ...d.settings, apiKey: state.settings.apiKey } }; save(); rt.clear(); select(null); layout(); fit(); dlg.close();
+    state = { people: d.people.map(p => newPerson(migrate(p))), settings: { ...state.settings, ...d.settings, apiKey: state.settings.apiKey } }; save(); rt.clear(); select(null); layout(); fit(); dlg.close();
   } catch (err) { toast(err.message); }
 };
 $('wipe').onclick = () => { if (confirm('Delete everyone from your park? (Export a backup first if unsure.)')) { state.people = []; save(); select(null); layout(); dlg.close(); } };

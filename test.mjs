@@ -1,6 +1,6 @@
 // Run: node test.mjs
 import assert from 'node:assert';
-import { parseLinkedIn, status, daysSince, extractJSON, safeUrl, DAY } from './lib.js';
+import { parseLinkedIn, status, daysSince, extractJSON, safeUrl, DAY, vennLayout, spotIn } from './lib.js';
 
 const csv = `Notes:\r\n"When exporting your connection data, you may notice that some, of the email addresses are missing."\r\n\r\nFirst Name,Last Name,URL,Email Address,Company,Position,Connected On\r\nAda,Lovelace,https://www.linkedin.com/in/ada,,"Analytical Engines, Inc",Engineer,01 Jan 2024\r\nBob,"O""Neil",https://www.linkedin.com/in/bob,b@x.com,Acme,CEO,02 Feb 2023\r\n`;
 const ppl = parseLinkedIn(csv);
@@ -19,4 +19,15 @@ assert.equal(status({ nudgeDays: 30, lastContact: ago(2) }, now), 'ok');
 assert.equal(daysSince(null), Infinity);
 assert.deepEqual(extractJSON('Sure!\n```json\n[{"i":1}]\n```'), [{ i: 1 }]);
 assert.equal(safeUrl('javascript:alert(1)'), '');
+
+// Venn: Work & School share Ann → overlap; Family shares nobody → separate.
+const ppl2 = [{ groups: ['Work', 'School'] }, { groups: ['Work'] }, { groups: ['School'] }, { groups: ['Family'] }, { groups: ['Family'] }];
+const sets = vennLayout(ppl2);
+const S = g => sets.find(s => s.g === g), dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+assert.ok(dist(S('Work'), S('School')) < S('Work').r + S('School').r, 'shared circles overlap');
+assert.ok(dist(S('Work'), S('Family')) > S('Work').r + S('Family').r, 'unrelated circles apart');
+const ann = spotIn(sets, ['Work', 'School']);
+assert.ok(dist(ann, S('Work')) < S('Work').r && dist(ann, S('School')) < S('School').r, 'Ann stands in the overlap');
+const bob = spotIn(sets, ['Work']);
+assert.ok(dist(bob, S('School')) > S('School').r, 'Work-only person stays out of School');
 console.log('ok');
