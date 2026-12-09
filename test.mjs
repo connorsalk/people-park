@@ -1,0 +1,22 @@
+// Run: node test.mjs
+import assert from 'node:assert';
+import { parseLinkedIn, status, daysSince, extractJSON, safeUrl, DAY } from './lib.js';
+
+const csv = `Notes:\r\n"When exporting your connection data, you may notice that some, of the email addresses are missing."\r\n\r\nFirst Name,Last Name,URL,Email Address,Company,Position,Connected On\r\nAda,Lovelace,https://www.linkedin.com/in/ada,,"Analytical Engines, Inc",Engineer,01 Jan 2024\r\nBob,"O""Neil",https://www.linkedin.com/in/bob,b@x.com,Acme,CEO,02 Feb 2023\r\n`;
+const ppl = parseLinkedIn(csv);
+assert.equal(ppl.length, 2);
+assert.equal(ppl[0].company, 'Analytical Engines, Inc');
+assert.equal(ppl[1].name, `Bob O"Neil`);
+assert.throws(() => parseLinkedIn('a,b\n1,2'));
+
+const now = Date.parse('2026-12-09');
+const ago = d => new Date(now - d * DAY).toISOString();
+assert.equal(status({ nudgeDays: 0 }, now), 'ok');
+assert.equal(status({ nudgeDays: 30 }, now), 'overdue');
+assert.equal(status({ nudgeDays: 30, lastContact: ago(31) }, now), 'overdue');
+assert.equal(status({ nudgeDays: 30, lastContact: ago(25) }, now), 'soon');
+assert.equal(status({ nudgeDays: 30, lastContact: ago(2) }, now), 'ok');
+assert.equal(daysSince(null), Infinity);
+assert.deepEqual(extractJSON('Sure!\n```json\n[{"i":1}]\n```'), [{ i: 1 }]);
+assert.equal(safeUrl('javascript:alert(1)'), '');
+console.log('ok');

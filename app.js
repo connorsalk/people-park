@@ -1,0 +1,359 @@
+import { parseLinkedIn, daysSince, status, hash, extractJSON, safeUrl } from './lib.js';
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const KEY = 'peoplepark-v1';
+
+const GROUPS = ['Family', 'Close friends', 'Friends from work', 'Work', 'School', 'Community', 'Other'];
+const GROUND = { 'Family': '#f6c6a8', 'Close friends': '#c9b6f2', 'Friends from work': '#a9dcf0', 'Work': '#c8d3dc', 'School': '#f2e19b', 'Community': '#b6e6b0', 'Other': '#d8e8c4' };
+const SKINS = ['#ffe0bd', '#f1c27d', '#e0ac69', '#c68642', '#8d5524', '#5c3a1e'];
+const HAIRC = ['#2b1b0e', '#4a2c17', '#8b5a2b', '#d4a55a', '#f0d890', '#b23a2a', '#666', '#e8e8e8', '#6a4bc4'];
+const CLOTHES = ['#ff7a59', '#4f9dde', '#5bbf6a', '#f2c230', '#b267d6', '#ef5d8f', '#38b2a8', '#3b3f5c', '#ffffff'];
+const HAIRS = ['short', 'long', 'bun', 'spiky', 'curly', 'bald'];
+const HATS = ['none', 'cap', 'beanie', 'crown', 'tophat'];
+
+let state = JSON.parse(localStorage.getItem(KEY) || 'null') || { people: [], settings: { apiKey: '', model: 'claude-haiku-5-5', about: '' } };
+const save = () => localStorage.setItem(KEY, JSON.stringify(state));
+const uid = () => Math.random().toString(36).slice(2, 10);
+
+function randomLook(seed) {
+  const h = hash(seed), pick = (a, n) => a[(h >>> n) % a.length];
+  return { skin: pick(SKINS, 0), hair: pick(HAIRS, 3), hairColor: pick(HAIRC, 6), shirt: pick(CLOTHES, 9), pants: pick(['#3b3f5c', '#5a4632', '#2e5d8a', '#777'], 12), hat: (h >>> 15) % 5 === 0 ? pick(HATS.slice(1), 17) : 'none', glasses: (h >>> 20) % 4 === 0 };
+}
+function newPerson(o = {}) {
+  return { id: uid(), name: 'New friend', group: 'Other', tags: [], company: '', title: '', linkedin: '', email: '', howMet: '', notes: '', nudgeDays: 30, lastContact: null, log: [], ...o, look: o.look || randomLook(o.name || uid()) };
+}
+
+// ---------- world layout & motion ----------
+const cv = $('world'); let ctx = cv.getContext('2d');
+let zones = [], rt = new Map(), cam = { x: 0, y: 0, z: 1 }, selected = null, hover = null, filter = '';
+
+function layout() {
+  const counts = GROUPS.map(g => state.people.filter(p => p.group === g).length);
+  const used = GROUPS.filter((g, i) => counts[i]);
+  const S = Math.max(380, Math.ceil(Math.sqrt(Math.max(1, ...counts))) * 70);
+  const cols = Math.ceil(Math.sqrt(used.length));
+  zones = used.map((g, i) => ({ g, x: (i % cols) * (S + 90), y: Math.floor(i / cols) * (S + 90), s: S }));
+  for (const p of state.people) {
+    const z = zones.find(z => z.g === p.group), r = rt.get(p.id);
+    if (!r || r.zone.g !== z.g) rt.set(p.id, { ...spot(z), zone: z, wait: Math.random() * 3, phase: Math.random() * 6, at: true });
+    else r.zone = z; // zone resized: keep walking, new targets land in the new bounds
+  }
+  for (const id of rt.keys()) if (!state.people.some(p => p.id === id)) rt.delete(id);
+  $('empty').style.display = state.people.length ? 'none' : '';
+  updateReach();
+}
+const spot = z => ({ x: z.x + 40 + Math.random() * (z.s - 80), y: z.y + 70 + Math.random() * (z.s - 110) });
+
+function fit() {
+  if (!zones.length) return;
+  const w = Math.max(...zones.map(z => z.x + z.s)), h = Math.max(...zones.map(z => z.y + z.s));
+  cam.z = Math.min(innerWidth / (w + 120), (innerHeight - 90) / (h + 120), 1.5);
+  cam.x = w / 2 - innerWidth / 2 / cam.z; cam.y = h / 2 - (innerHeight + 60) / 2 / cam.z;
+}
+
+function update(dt) {
+  for (const p of state.people) {
+    const r = rt.get(p.id); if (!r || p === selected) continue;
+    if (r.at) { if ((r.wait -= dt) <= 0) { const s = spot(r.zone); r.tx = s.x; r.ty = s.y; r.at = false; } continue; }
+    const dx = r.tx - r.x, dy = r.ty - r.y, d = Math.hypot(dx, dy), v = 28 * dt;
+    if (d < v) { r.at = true; r.wait = 1 + Math.random() * 4; } else { r.x += dx / d * v; r.y += dy / d * v; r.phase += dt * 10; r.dir = Math.sign(dx) || r.dir; }
+  }
+}
+
+// ---------- drawing ----------
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+
+function drawZone(z) {
+  ctx.fillStyle = GROUND[z.g]; rr(z.x, z.y, z.s, z.s, 40); ctx.fill();
+  ctx.lineWidth = 4; ctx.strokeStyle = '#0002'; ctx.stroke();
+  const h = hash(z.g);
+  for (let i = 0; i < 6; i++) { // trees around the edge
+    const a = ((h >>> i) % 360) / 57.3 + i, tx = z.x + z.s / 2 + Math.cos(a) * z.s * .47, ty = z.y + z.s / 2 + Math.sin(a) * z.s * .47;
+    ctx.fillStyle = '#7a5230'; ctx.fillRect(tx - 4, ty - 6, 8, 16);
+    ctx.fillStyle = '#3f9b4b'; ctx.beginPath(); ctx.arc(tx, ty - 16, 18, 0, 7); ctx.fill();
+  }
+  ctx.fillStyle = '#fffdf7'; ctx.strokeStyle = '#2d2a32'; ctx.lineWidth = 3;
+  ctx.font = 'bold 22px ui-rounded, system-ui'; const w = ctx.measureText(z.g).width + 28;
+  rr(z.x + z.s / 2 - w / 2, z.y + 14, w, 36, 10); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#2d2a32'; ctx.textAlign = 'center'; ctx.fillText(z.g, z.x + z.s / 2, z.y + 40);
+}
+
+function drawPerson(p, x, y, phase = 0, moving = false, big = 1) {
+  const L = p.look, st = status(p), bob = moving ? Math.sin(phase) : 0;
+  ctx.save(); ctx.translate(x, y); ctx.scale(big, big);
+  ctx.fillStyle = '#0002'; ctx.beginPath(); ctx.ellipse(0, 2, 13, 4, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = L.pants; ctx.fillRect(-7, -12 + bob * 2, 5, 12 - bob * 2); ctx.fillRect(2, -12 - bob * 2, 5, 12 + bob * 2);
+  ctx.fillStyle = L.shirt; rr(-10, -28, 20, 18, 6); ctx.fill();
+  ctx.fillStyle = L.skin; ctx.beginPath(); ctx.arc(-12, -18 - bob, 3, 0, 7); ctx.arc(12, -18 + bob, 3, 0, 7); ctx.fill();
+  const hy = -42;
+  if (L.hair === 'long') { ctx.fillStyle = L.hairColor; rr(-14, hy - 10, 28, 28, 10); ctx.fill(); }
+  ctx.fillStyle = L.skin; ctx.beginPath(); ctx.arc(0, hy, 13, 0, 7); ctx.fill();
+  ctx.fillStyle = L.hairColor;
+  if (L.hair !== 'bald') { ctx.beginPath(); ctx.arc(0, hy - 2, 13.5, Math.PI * 1.05, Math.PI * 1.95); ctx.fill(); }
+  if (L.hair === 'bun') { ctx.beginPath(); ctx.arc(0, hy - 16, 6, 0, 7); ctx.fill(); }
+  if (L.hair === 'spiky') for (let i = -2; i <= 2; i++) { ctx.beginPath(); ctx.moveTo(i * 5 - 4, hy - 9); ctx.lineTo(i * 5, hy - 20); ctx.lineTo(i * 5 + 4, hy - 9); ctx.fill(); }
+  if (L.hair === 'curly') for (let i = -2; i <= 2; i++) { ctx.beginPath(); ctx.arc(i * 5.5, hy - 11, 5, 0, 7); ctx.fill(); }
+  ctx.fillStyle = '#2d2a32';
+  ctx.beginPath(); ctx.arc(-5, hy + 1, 1.8, 0, 7); ctx.arc(5, hy + 1, 1.8, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#2d2a32'; ctx.lineWidth = 1.6; ctx.beginPath();
+  st === 'overdue' ? ctx.arc(0, hy + 10, 4, Math.PI * 1.15, Math.PI * 1.85) : ctx.arc(0, hy + 5, 4, Math.PI * .15, Math.PI * .85); ctx.stroke();
+  if (L.glasses) { ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(-5, hy + 1, 4, 0, 7); ctx.moveTo(9, hy + 1); ctx.arc(5, hy + 1, 4, 0, 7); ctx.moveTo(-1, hy + 1); ctx.lineTo(1, hy + 1); ctx.stroke(); }
+  if (L.hat === 'cap') { ctx.fillStyle = L.shirt; ctx.beginPath(); ctx.arc(0, hy - 5, 13, Math.PI, 0); ctx.fill(); ctx.fillRect(0, hy - 7, 18, 4); }
+  if (L.hat === 'beanie') { ctx.fillStyle = L.shirt; ctx.beginPath(); ctx.arc(0, hy - 4, 14, Math.PI, 0); ctx.fill(); ctx.beginPath(); ctx.arc(0, hy - 19, 4, 0, 7); ctx.fill(); }
+  if (L.hat === 'crown') { ctx.fillStyle = '#f2c230'; ctx.beginPath(); ctx.moveTo(-10, hy - 10); ctx.lineTo(-10, hy - 22); ctx.lineTo(-5, hy - 15); ctx.lineTo(0, hy - 24); ctx.lineTo(5, hy - 15); ctx.lineTo(10, hy - 22); ctx.lineTo(10, hy - 10); ctx.fill(); }
+  if (L.hat === 'tophat') { ctx.fillStyle = '#222'; ctx.fillRect(-15, hy - 12, 30, 4); ctx.fillRect(-9, hy - 30, 18, 19); }
+  if (st !== 'ok') { // speech bubble: "!" overdue, "…" due soon
+    ctx.fillStyle = st === 'overdue' ? '#ff5a3c' : '#fff'; ctx.strokeStyle = '#2d2a32'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(16, hy - 22, 9, 0, 7); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = st === 'overdue' ? '#fff' : '#2d2a32'; ctx.font = 'bold 13px system-ui'; ctx.textAlign = 'center'; ctx.fillText(st === 'overdue' ? '!' : '…', 16, hy - 17);
+  }
+  ctx.restore();
+}
+
+function draw() {
+  const dpr = devicePixelRatio || 1;
+  if (cv.width !== innerWidth * dpr) { cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#8fd18b'; ctx.fillRect(0, 0, innerWidth, innerHeight);
+  ctx.setTransform(dpr * cam.z, 0, 0, dpr * cam.z, -cam.x * cam.z * dpr, -cam.y * cam.z * dpr);
+  zones.forEach(drawZone);
+  const f = filter.toLowerCase();
+  const list = state.people.filter(p => rt.get(p.id)).sort((a, b) => rt.get(a.id).y - rt.get(b.id).y);
+  for (const p of list) {
+    const r = rt.get(p.id), match = !f || (p.name + ' ' + p.company + ' ' + p.tags.join(' ')).toLowerCase().includes(f);
+    ctx.globalAlpha = match ? 1 : .2;
+    if (p === selected) { ctx.strokeStyle = '#ff7a59'; ctx.lineWidth = 4; ctx.beginPath(); ctx.ellipse(r.x, r.y + 2, 20, 7, 0, 0, 7); ctx.stroke(); }
+    drawPerson(p, r.x, r.y, r.phase, !r.at && p !== selected);
+    if (p === hover || p === selected || (f && match) || cam.z > 1.1) {
+      ctx.font = 'bold 12px ui-rounded, system-ui'; ctx.textAlign = 'center'; const w = ctx.measureText(p.name).width + 10;
+      ctx.fillStyle = '#fffdf7e0'; rr(r.x - w / 2, r.y + 6, w, 17, 6); ctx.fill(); ctx.fillStyle = '#2d2a32'; ctx.fillText(p.name, r.x, r.y + 19);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+let last = performance.now();
+(function frame(t) { update(Math.min(.05, (t - last) / 1000)); last = t; draw(); requestAnimationFrame(frame); })(last);
+
+// ---------- input: pan, zoom, click ----------
+const toWorld = (sx, sy) => ({ x: sx / cam.z + cam.x, y: sy / cam.z + cam.y });
+function hit(sx, sy) {
+  const w = toWorld(sx, sy);
+  return state.people.filter(p => { const r = rt.get(p.id); return r && Math.abs(w.x - r.x) < 16 && w.y > r.y - 58 && w.y < r.y + 6; })
+    .sort((a, b) => rt.get(b.id).y - rt.get(a.id).y)[0] || null;
+}
+let drag = null;
+cv.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, moved: false }; cv.setPointerCapture(e.pointerId); });
+cv.addEventListener('pointermove', e => {
+  if (drag) { const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (Math.hypot(dx, dy) > 5) drag.moved = true; cam.x = drag.cx - dx / cam.z; cam.y = drag.cy - dy / cam.z; }
+  hover = hit(e.clientX, e.clientY); cv.style.cursor = hover ? 'pointer' : drag?.moved ? 'grabbing' : 'grab';
+});
+cv.addEventListener('pointerup', e => { if (drag && !drag.moved) select(hit(e.clientX, e.clientY)); drag = null; });
+cv.addEventListener('wheel', e => {
+  e.preventDefault(); const before = toWorld(e.clientX, e.clientY);
+  cam.z = Math.min(4, Math.max(.15, cam.z * Math.exp(-e.deltaY * .0015)));
+  cam.x = before.x - e.clientX / cam.z; cam.y = before.y - e.clientY / cam.z;
+}, { passive: false });
+addEventListener('resize', fit);
+
+// ---------- person panel ----------
+const panel = $('panel');
+function focusOn(p) { const r = rt.get(p.id); if (r) { cam.z = Math.max(cam.z, 1.4); cam.x = r.x - (innerWidth - 360) / 2 / cam.z; cam.y = r.y - innerHeight / 2 / cam.z; } }
+
+function ago(iso) { const d = daysSince(iso); return d === Infinity ? 'never logged' : d === 0 ? 'today' : `${d} day${d > 1 ? 's' : ''} ago`; }
+const opts = (arr, v) => arr.map(a => `<option ${a === v ? 'selected' : ''}>${esc(a)}</option>`).join('');
+
+function select(p) {
+  selected = p;
+  if (!p) { panel.classList.remove('open'); return; }
+  const st = status(p), li = safeUrl(p.linkedin), L = p.look;
+  panel.innerHTML = `
+    <button class="x" data-act="close">×</button>
+    <canvas id="portrait" width="120" height="120" style="width:60px;height:60px;float:left;margin-right:10px"></canvas>
+    <h2>${esc(p.name)}</h2>
+    <div class="muted">${esc([p.title, p.company].filter(Boolean).join(' @ '))}</div>
+    <div style="clear:both;margin:10px 0">
+      <span class="badge ${st}">${st === 'overdue' ? 'Reach out!' : st === 'soon' ? 'Due soon' : 'All good'}</span>
+      <span class="muted">Last reached out: ${ago(p.lastContact)}</span>
+    </div>
+    <div class="row">
+      <button class="hot" data-act="reached">I reached out today</button>
+      ${li ? `<a class="btn" href="${esc(li)}" target="_blank" rel="noopener" style="flex:0">LinkedIn</a>` : ''}
+      ${p.email ? `<a class="btn" href="mailto:${esc(p.email)}" style="flex:0">Email</a>` : ''}
+    </div>
+    <label>Name</label><input data-f="name" value="${esc(p.name)}">
+    <label>How you know them</label><select data-f="group">${opts(GROUPS, p.group)}</select>
+    <label>Story (how you met, what you share)</label><textarea data-f="howMet" rows="2">${esc(p.howMet)}</textarea>
+    <label>Tags (comma separated)</label><input data-f="tags" value="${esc(p.tags.join(', '))}">
+    <label>Check in every … days (0 = never)</label><input data-f="nudgeDays" type="number" min="0" value="${p.nudgeDays || 0}">
+    <div class="row"><div><label>Title</label><input data-f="title" value="${esc(p.title)}"></div><div><label>Company</label><input data-f="company" value="${esc(p.company)}"></div></div>
+    <label>LinkedIn URL</label><input data-f="linkedin" value="${esc(p.linkedin)}" placeholder="https://www.linkedin.com/in/…">
+    <label>Email</label><input data-f="email" value="${esc(p.email)}">
+    <label>Notes</label><textarea data-f="notes" rows="3">${esc(p.notes)}</textarea>
+    <h3 style="margin:16px 0 0">Customize</h3>
+    <div class="row">
+      <div><label>Skin</label><input type="color" data-look="skin" value="${L.skin}"></div>
+      <div><label>Hair color</label><input type="color" data-look="hairColor" value="${L.hairColor}"></div>
+    </div>
+    <div class="row">
+      <div><label>Shirt</label><input type="color" data-look="shirt" value="${L.shirt}"></div>
+      <div><label>Pants</label><input type="color" data-look="pants" value="${L.pants}"></div>
+    </div>
+    <div class="row">
+      <div><label>Hair</label><select data-look="hair">${opts(HAIRS, L.hair)}</select></div>
+      <div><label>Hat</label><select data-look="hat">${opts(HATS, L.hat)}</select></div>
+    </div>
+    <label><input type="checkbox" data-look="glasses" ${L.glasses ? 'checked' : ''}> Glasses</label>
+    <div class="row" style="margin-top:8px"><button data-act="random">Randomize look</button></div>
+    ${p.log.length ? `<label>Reach-out history</label><div class="muted">${p.log.slice(-8).reverse().map(d => new Date(d).toLocaleDateString()).join(' · ')}</div>` : ''}
+    <div style="margin-top:20px"><button data-act="delete">Remove from park</button></div>`;
+  panel.classList.add('open');
+  portrait();
+}
+function portrait() {
+  const c = $('portrait'); if (!c || !selected) return;
+  const pc = c.getContext('2d'), keep = ctx; pc.clearRect(0, 0, 120, 120);
+  pc.save(); pc.scale(2, 2); ctx = pc; // reuse drawPerson on the portrait canvas
+  try { drawPerson(selected, 28, 58, 0, false, 0.75); } finally { ctx = keep; pc.restore(); }
+}
+
+panel.addEventListener('input', e => {
+  const p = selected, t = e.target; if (!p) return;
+  if (t.dataset.f) {
+    const f = t.dataset.f;
+    p[f] = f === 'tags' ? t.value.split(',').map(s => s.trim()).filter(Boolean) : f === 'nudgeDays' ? Math.max(0, +t.value || 0) : t.value;
+    if (f === 'group') layout();
+    if (f === 'nudgeDays') updateReach();
+  }
+  if (t.dataset.look) { p.look[t.dataset.look] = t.type === 'checkbox' ? t.checked : t.value; portrait(); }
+  save();
+});
+panel.addEventListener('click', e => {
+  const a = e.target.dataset.act, p = selected; if (!a) return;
+  if (a === 'close') select(null);
+  if (a === 'reached') { p.lastContact = new Date().toISOString(); p.log.push(p.lastContact); save(); updateReach(); select(p); toast(`Nice. Logged a reach-out to ${p.name}.`); }
+  if (a === 'random') { p.look = randomLook(uid()); save(); select(p); }
+  if (a === 'delete' && confirm(`Remove ${p.name}?`)) { state.people = state.people.filter(x => x !== p); save(); select(null); layout(); }
+});
+
+// ---------- reach-out list ----------
+function overdue() { return state.people.filter(p => status(p) === 'overdue').sort((a, b) => daysSince(b.lastContact) / b.nudgeDays - daysSince(a.lastContact) / a.nudgeDays); }
+function updateReach() { $('reach').textContent = `Reach out (${overdue().length})`; }
+let lastSuggest = [];
+function showReach() {
+  selected = null;
+  const item = (p, why) => `<div class="item" data-id="${p.id}"><b>${esc(p.name)}</b> <span class="muted">${esc(p.group)} · ${ago(p.lastContact)}</span>${why ? `<div class="muted">${esc(why)}</div>` : ''}</div>`;
+  const od = overdue();
+  panel.innerHTML = `<button class="x" data-close>×</button><h2>Who to reach out to</h2>
+    <button class="hot" id="suggestBtn">AI: suggest 5 for this week</button>
+    ${lastSuggest.length ? `<h3>AI picks</h3>${lastSuggest.map(s => item(s.p, s.why)).join('')}` : ''}
+    <h3>Overdue (${od.length})</h3>${od.map(p => item(p)).join('') || '<p class="muted">Nobody is overdue. Set "check in every … days" on people you want nudges for.</p>'}`;
+  panel.classList.add('open');
+}
+$('reach').onclick = showReach;
+panel.addEventListener('click', async e => {
+  if (e.target.dataset.close !== undefined) select(null);
+  const it = e.target.closest('.item'); if (it) { const p = state.people.find(p => p.id === it.dataset.id); if (p) { focusOn(p); select(p); } }
+  if (e.target.id === 'suggestBtn') await aiSuggest(e.target);
+});
+
+// ---------- Claude ----------
+async function claude(prompt) {
+  const { apiKey, model } = state.settings;
+  if (!apiKey) { $('settingsDlg').showModal(); throw new Error('Add your Claude API key in Settings first'); }
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+    body: JSON.stringify({ model: model || 'claude-haiku-5-5', max_tokens: 8000, messages: [{ role: 'user', content: prompt }] }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error?.message || `Claude error ${r.status}`);
+  return extractJSON(j.content.map(c => c.text || '').join(''));
+}
+const about = () => state.settings.about ? `About me: ${state.settings.about}\n` : '';
+
+$('aiSort').onclick = async () => {
+  const todo = state.people.filter(p => !p.aiSorted);
+  if (!todo.length) return toast('Everyone is already sorted. Edit a person to change their group.');
+  const btn = $('aiSort');
+  try {
+    for (let i = 0; i < todo.length; i += 80) { // ponytail: sequential batches of 80; parallelize if big imports feel slow
+      btn.textContent = `Sorting ${i}/${todo.length}…`;
+      const batch = todo.slice(i, i + 80);
+      const lines = batch.map((p, j) => `${j}. ${p.name} | ${p.title} @ ${p.company} | how met: ${p.howMet} | notes: ${p.notes.slice(0, 200)}`).join('\n');
+      const res = await claude(`${about()}Sort each person in my network into exactly one group: ${GROUPS.join(', ')}.
+"Work" = professional contacts. "Friends from work" only if notes suggest a real friendship. Same last name as me likely means Family only if notes agree. When unsure, use "Other".
+Also give 1-3 short lowercase tags (industry, role type, or context, e.g. "fintech", "founder", "investor", "ucsd") and a check-in cadence nudgeDays (14 for family/close friends, 30-60 for key work relationships, 90 for loose ties, 0 for people I probably don't need to keep up with).
+Reply with only JSON: [{"i":0,"group":"Work","tags":["fintech"],"nudgeDays":90}, ...]
+
+${lines}`);
+      for (const x of res) {
+        const p = batch[x.i]; if (!p) continue;
+        if (GROUPS.includes(x.group)) p.group = x.group;
+        p.tags = [...new Set([...p.tags, ...(x.tags || [])])];
+        if (!p.nudgeDays && x.nudgeDays) p.nudgeDays = x.nudgeDays;
+        p.aiSorted = true;
+      }
+      save(); layout();
+    }
+    fit(); toast(`Sorted ${todo.length} people.`);
+  } catch (err) { toast(err.message); } finally { btn.textContent = 'AI sort'; }
+};
+
+async function aiSuggest(btn) {
+  btn.textContent = 'Thinking…'; btn.disabled = true;
+  try {
+    const pool = [...state.people].sort((a, b) => (status(b) === 'overdue') - (status(a) === 'overdue') || (b.nudgeDays ? 1 : 0) - (a.nudgeDays ? 1 : 0)).slice(0, 300);
+    const lines = pool.map((p, i) => { const d = daysSince(p.lastContact); return `${i}. ${p.name} | ${p.group} | ${p.tags.join(',')} | ${p.title} @ ${p.company} | last contact: ${d === Infinity ? 'never' : d + 'd'} | goal: every ${p.nudgeDays || '-'}d | ${p.howMet} ${p.notes.slice(0, 150)}`; }).join('\n');
+    const res = await claude(`${about()}Today is ${new Date().toDateString()}. Pick the 5 people I should reach out to this week, balancing how overdue they are, how close the relationship is, and how useful a catch-up would be right now. Mix personal and professional.
+Reply with only JSON: [{"i":0,"why":"one short sentence"}]
+
+${lines}`);
+    lastSuggest = res.map(x => ({ p: pool[x.i], why: x.why })).filter(x => x.p);
+  } catch (err) { toast(err.message); }
+  showReach();
+}
+
+// ---------- toolbar ----------
+function addPerson() { const p = newPerson(); state.people.push(p); save(); layout(); if (zones.length === 1) fit(); focusOn(p); select(p); panel.querySelector('[data-f=name]').select(); }
+$('add').onclick = $('emptyAdd').onclick = addPerson;
+$('importLi').onclick = $('emptyLi').onclick = () => $('csvFile').click();
+$('csvFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const rows = parseLinkedIn(await f.text());
+    const seen = new Set(state.people.flatMap(p => [p.linkedin, p.name.toLowerCase()]).filter(Boolean));
+    const fresh = rows.filter(r => !seen.has(r.linkedin) && !seen.has(r.name.toLowerCase()));
+    state.people.push(...fresh.map(r => newPerson({ ...r, nudgeDays: 0, notes: r.connectedOn ? `LinkedIn connection since ${r.connectedOn}` : '' })));
+    save(); layout(); fit();
+    toast(`Added ${fresh.length} people${rows.length - fresh.length ? ` (${rows.length - fresh.length} already here)` : ''}. Try "AI sort" next.`);
+  } catch (err) { toast(err.message); }
+};
+$('sample').onclick = () => {
+  const s = [['Mom', 'Family', 14, 40], ['Jamie Rivera', 'Close friends', 30, 45], ['Priya Shah', 'Friends from work', 45, 10], ['Alex Chen', 'Work', 60, 90], ['Sam Okafor', 'School', 90, 20], ['Taylor Brooks', 'Work', 60, 5]];
+  state.people.push(...s.map(([name, group, nudgeDays, d]) => newPerson({ name, group, nudgeDays, lastContact: new Date(Date.now() - d * 864e5).toISOString(), tags: ['sample'] })));
+  save(); layout(); fit();
+};
+$('search').oninput = e => { filter = e.target.value; const f = filter.toLowerCase(); const m = f && state.people.filter(p => p.name.toLowerCase().includes(f)); if (m?.length === 1) focusOn(m[0]); };
+
+const dlg = $('settingsDlg');
+$('settings').onclick = () => { $('sKey').value = state.settings.apiKey; $('sModel').value = state.settings.model; $('sAbout').value = state.settings.about; dlg.showModal(); };
+dlg.addEventListener('close', () => { if (dlg.returnValue === 'ok') { Object.assign(state.settings, { apiKey: $('sKey').value.trim(), model: $('sModel').value.trim() || 'claude-haiku-5-5', about: $('sAbout').value }); save(); } dlg.returnValue = ''; });
+$('exportBtn').onclick = () => {
+  const { apiKey, ...settings } = state.settings; // never put the key in a backup file
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ ...state, settings }, null, 1)], { type: 'application/json' }));
+  a.download = `people-park-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+};
+$('importBtn').onclick = () => $('jsonFile').click();
+$('jsonFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try { const d = JSON.parse(await f.text()); if (!Array.isArray(d.people)) throw new Error('Not a People Park backup');
+    if (!confirm(`Replace your park with ${d.people.length} people from this backup?`)) return;
+    state = { people: d.people.map(p => newPerson(p)), settings: { ...state.settings, ...d.settings, apiKey: state.settings.apiKey } }; save(); rt.clear(); select(null); layout(); fit(); dlg.close();
+  } catch (err) { toast(err.message); }
+};
+$('wipe').onclick = () => { if (confirm('Delete everyone from your park? (Export a backup first if unsure.)')) { state.people = []; save(); select(null); layout(); dlg.close(); } };
+
+let tt; function toast(m) { const t = $('toast'); t.textContent = m; t.style.display = 'block'; clearTimeout(tt); tt = setTimeout(() => t.style.display = 'none', 4000); }
+
+layout(); fit();
