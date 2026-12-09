@@ -1,4 +1,4 @@
-import { parseLinkedIn, daysSince, status, hash, extractJSON, safeUrl, vennLayout, spotIn, daysToBirthday, birthdaysICS } from './lib.js';
+import { parseLinkedIn, daysSince, status, hash, extractJSON, safeUrl, vennLayout, spotIn, daysToBirthday, birthdaysICS, nameFromLinkedIn } from './lib.js';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const bdayText = b => { const d = daysToBirthday(b); return d === null ? '' : `${MONTHS[+b.slice(0, 2) - 1]} ${+b.slice(3)} · ${d === 0 ? 'today!' : d === 1 ? 'tomorrow' : `in ${d} days`}`; };
 const soonBdays = (within = 30) => state.people.filter(p => daysToBirthday(p.birthday) !== null && daysToBirthday(p.birthday) <= within).sort((a, b) => daysToBirthday(a.birthday) - daysToBirthday(b.birthday));
@@ -6,6 +6,7 @@ const soonBdays = (within = 30) => state.people.filter(p => daysToBirthday(p.bir
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const KEY = 'peoplepark-v1';
+const DEFAULT_MODEL = 'claude-opus-5-5';
 
 const GROUPS = ['Family', 'Close friends', 'Friends from work', 'Work', 'School', 'Community', 'Other'];
 const GROUND = { 'Family': '#f6c6a8', 'Close friends': '#c9b6f2', 'Friends from work': '#a9dcf0', 'Work': '#c8d3dc', 'School': '#f2e19b', 'Community': '#b6e6b0', 'Other': '#d8e8c4' };
@@ -15,7 +16,7 @@ const CLOTHES = ['#ff7a59', '#4f9dde', '#5bbf6a', '#f2c230', '#b267d6', '#ef5d8f
 const HAIRS = ['short', 'long', 'bun', 'spiky', 'curly', 'bald'];
 const HATS = ['none', 'cap', 'beanie', 'crown', 'tophat'];
 
-let state = JSON.parse(localStorage.getItem(KEY) || 'null') || { people: [], settings: { apiKey: '', model: 'claude-haiku-5-5', about: '' } };
+let state = JSON.parse(localStorage.getItem(KEY) || 'null') || { people: [], settings: { apiKey: '', model: DEFAULT_MODEL, about: '' } };
 const save = () => localStorage.setItem(KEY, JSON.stringify(state));
 const uid = () => Math.random().toString(36).slice(2, 10);
 
@@ -239,7 +240,8 @@ function select(p) {
     <label>Tags (comma separated)</label><input data-f="tags" value="${esc(p.tags.join(', '))}">
     <label>Check in every … days (0 = never)</label><input data-f="nudgeDays" type="number" min="0" value="${p.nudgeDays || 0}">
     <div class="row"><div><label>Title</label><input data-f="title" value="${esc(p.title)}"></div><div><label>Company</label><input data-f="company" value="${esc(p.company)}"></div></div>
-    <label>LinkedIn URL</label><input data-f="linkedin" value="${esc(p.linkedin)}" placeholder="https://www.linkedin.com/in/…">
+    <label>LinkedIn URL</label><input data-f="linkedin" value="${esc(p.linkedin)}" placeholder="Paste https://www.linkedin.com/in/… to fill in the rest">
+    ${li ? `<div class="row" style="margin-top:4px;align-items:center"><button data-act="lookup" style="flex:0;white-space:nowrap">Fill in title &amp; company</button><span id="liStatus" class="muted"></span></div>` : ''}
     <label>Email</label><input data-f="email" value="${esc(p.email)}">
     <label>Notes</label><textarea data-f="notes" rows="3">${esc(p.notes)}</textarea>
     <h3 style="margin:16px 0 0">Customize</h3>
@@ -283,19 +285,45 @@ panel.addEventListener('input', e => {
   if (t.dataset.look) { p.look[t.dataset.look] = t.type === 'checkbox' ? t.checked : t.value; portrait(); }
   save();
 });
-const findByName = v => state.people.find(q => q !== selected && q.name.toLowerCase() === v.trim().toLowerCase());
+// Exact name first, then a unique partial match ("jam" → Jamie Rivera). Returns a person, a list of matches, or null.
+function findByName(v) {
+  const s = v.trim().toLowerCase().replace(/\s+/g, ' '), others = state.people.filter(q => q !== selected);
+  const exact = others.find(q => q.name.trim().toLowerCase().replace(/\s+/g, ' ') === s); if (exact) return exact;
+  const words = others.filter(q => q.name.toLowerCase().split(/\s+/).some(w => w.startsWith(s)) || q.name.toLowerCase().startsWith(s));
+  if (words.length) return words.length === 1 ? words[0] : words;
+  const any = others.filter(q => q.name.toLowerCase().includes(s));
+  return any.length === 1 ? any[0] : any.length ? any : null;
+}
 function link(a, b, on) { // "knows" is mutual
   a.knows = a.knows.filter(id => id !== b.id); b.knows = b.knows.filter(id => id !== a.id);
   if (on) { a.knows.push(b.id); b.knows.push(a.id); }
 }
 panel.addEventListener('change', e => {
   const p = selected, t = e.target; if (!p) return;
+  if (t.dataset.f === 'linkedin' && /linkedin\.com\/in\//i.test(p.linkedin)) {
+    if (!/^https?:\/\//i.test(p.linkedin)) p.linkedin = 'https://' + p.linkedin.replace(/^\/+/, '');
+    const guess = nameFromLinkedIn(p.linkedin);
+    if (guess && (!p.name || p.name === 'New friend')) p.name = guess;
+    save(); select(p);
+    if (state.settings.apiKey && (!p.title || !p.company)) lookupLinkedIn(p);
+    else if (!state.settings.apiKey) toast('Add a Claude API key in Settings to fill in title & company automatically');
+    return;
+  }
   if (t.id === 'addKnows' || t.id === 'setIntro') {
-    const q = findByName(t.value); if (!q) return toast(`No one named "${t.value}" in your park yet`);
+    const v = t.value.trim(); if (!v) return;
+    let q = findByName(v);
+    if (Array.isArray(q)) return toast(`${q.length} people match "${v}": ${q.slice(0, 4).map(x => x.name).join(', ')}. Type more of the name.`);
+    if (!q) { // not in the park yet: add them so the link isn't lost
+      if (!confirm(`"${v}" isn't in your park yet. Add them and link them to ${p.name}?`)) return;
+      q = newPerson({ name: v, groups: [...p.groups] }); state.people.push(q); layout();
+    }
     if (t.id === 'addKnows') link(p, q, true);
     else { p.introducedBy = q.id; link(p, q, true); }
     save(); select(p);
   }
+});
+panel.addEventListener('keydown', e => { // Enter in a name box submits it
+  if (e.key === 'Enter' && (e.target.id === 'addKnows' || e.target.id === 'setIntro')) e.target.blur();
 });
 panel.addEventListener('keydown', e => {
   if (e.target.id !== 'newCircle' || e.key !== 'Enter' || !selected) return;
@@ -320,6 +348,7 @@ panel.addEventListener('click', e => {
   const a = e.target.dataset.act, p = selected; if (!a) return;
   if (a === 'close') select(null);
   if (a === 'reached') { p.lastContact = new Date().toISOString(); p.log.push(p.lastContact); save(); updateReach(); select(p); toast(`Nice. Logged a reach-out to ${p.name}.`); }
+  if (a === 'lookup') return lookupLinkedIn(p);
   if (a === 'random') { p.look = randomLook(uid()); save(); select(p); }
   if (a === 'delete' && confirm(`Remove ${p.name}?`)) { state.people = state.people.filter(x => x !== p); save(); select(null); layout(); }
 });
@@ -354,17 +383,38 @@ panel.addEventListener('click', async e => {
 });
 
 // ---------- Claude ----------
-async function claude(prompt) {
-  const { apiKey, model } = state.settings;
+async function claude(prompt, { model = state.settings.model || DEFAULT_MODEL, tools, effort } = {}) {
+  const { apiKey } = state.settings;
   if (!apiKey) { $('settingsDlg').showModal(); throw new Error('Add your Claude API key in Settings first'); }
+  const fallback = !model.startsWith('claude-haiku'); // Haiku has no server-side refusal fallback
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-    body: JSON.stringify({ model: model || 'claude-haiku-5-5', max_tokens: 8000, messages: [{ role: 'user', content: prompt }] }),
+    headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true',
+      ...(fallback ? { 'anthropic-beta': 'server-side-fallback-2026-07-01' } : {}) },
+    body: JSON.stringify({ model, max_tokens: 16000, messages: [{ role: 'user', content: prompt }],
+      ...(fallback ? { fallbacks: 'default' } : {}), ...(tools ? { tools } : {}), ...(effort ? { output_config: { effort } } : {}) }),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error?.message || `Claude error ${r.status}`);
-  return extractJSON(j.content.map(c => c.text || '').join(''));
+  if (j.stop_reason === 'refusal') throw new Error('Claude declined that request');
+  return extractJSON(j.content.filter(c => c.type === 'text').map(c => c.text).join(''));
+}
+
+// LinkedIn blocks other sites from reading profiles, so look the person up on the web instead.
+async function lookupLinkedIn(p) {
+  const el = panel.querySelector('#liStatus'); if (el) el.textContent = 'Looking them up…';
+  try {
+    const x = await claude(`Find the current job title and company of the person with this LinkedIn profile: ${p.linkedin}${p.name !== 'New friend' ? ` (name: ${p.name})` : ''}.
+Search the web (LinkedIn's public profile, company pages, news). Only report what a source supports; use "" when unsure.
+Reply with only JSON: {"name":"Full Name","title":"Job title","company":"Company"}`,
+      { model: DEFAULT_MODEL, effort: 'low', tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 3 }] });
+    const filled = [];
+    if (x.name && (!p.name || p.name === 'New friend' || p.name === nameFromLinkedIn(p.linkedin))) { p.name = x.name; filled.push('name'); }
+    if (x.title && !p.title) { p.title = x.title; filled.push('title'); }
+    if (x.company && !p.company) { p.company = x.company; filled.push('company'); }
+    save(); if (selected === p) select(p);
+    toast(filled.length ? `Filled in ${filled.join(', ')} for ${p.name}` : `Couldn't find a current title for ${p.name}`);
+  } catch (err) { toast(err.message); if (el) el.textContent = ''; }
 }
 const about = () => state.settings.about ? `About me: ${state.settings.about}\n` : '';
 
@@ -442,7 +492,7 @@ $('search').oninput = e => { filter = e.target.value; const f = filter.toLowerCa
 
 const dlg = $('settingsDlg');
 $('settings').onclick = () => { $('sKey').value = state.settings.apiKey; $('sModel').value = state.settings.model; $('sAbout').value = state.settings.about; dlg.showModal(); };
-dlg.addEventListener('close', () => { if (dlg.returnValue === 'ok') { Object.assign(state.settings, { apiKey: $('sKey').value.trim(), model: $('sModel').value.trim() || 'claude-haiku-5-5', about: $('sAbout').value }); save(); } dlg.returnValue = ''; });
+dlg.addEventListener('close', () => { if (dlg.returnValue === 'ok') { Object.assign(state.settings, { apiKey: $('sKey').value.trim(), model: $('sModel').value.trim() || DEFAULT_MODEL, about: $('sAbout').value }); save(); } dlg.returnValue = ''; });
 $('exportBtn').onclick = () => {
   const { apiKey, ...settings } = state.settings; // never put the key in a backup file
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ ...state, settings }, null, 1)], { type: 'application/json' }));

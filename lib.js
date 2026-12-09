@@ -123,4 +123,11 @@ export function birthdaysICS(people) {
   return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//People Park//EN', ...ev.flat(), 'END:VCALENDAR'].join('\r\n');
 }
 
+// linkedin.com/in/jane-doe-1a2b3c → "Jane Doe" (drops LinkedIn's trailing id chunk)
+export function nameFromLinkedIn(url) {
+  const m = (url || '').match(/linkedin\.com\/in\/([^/?#]+)/i); if (!m) return '';
+  const parts = decodeURIComponent(m[1]).split('-').filter(w => w && !/\d/.test(w));
+  return parts.map(w => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+}
+
 export const safeUrl = u => /^https?:\/\//i.test(u || '') ? u : '';
