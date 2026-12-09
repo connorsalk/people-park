@@ -104,4 +104,23 @@ export function spotIn(sets, groups, rand = Math.random) {
   return { x: ax, y: ay };
 }
 
-export const safeUrl =u => /^https?:\/\//i.test(u || '') ? u : '';
+// birthday is "MM-DD" (year optional on purpose). Returns days until the next one, 0 = today.
+export function daysToBirthday(bday, now = Date.now()) {
+  if (!/^\d{2}-\d{2}$/.test(bday || '')) return null;
+  const [m, d] = bday.split('-').map(Number), t = new Date(now), today = new Date(t.getFullYear(), t.getMonth(), t.getDate());
+  let next = new Date(today.getFullYear(), m - 1, d);
+  if (next < today) next = new Date(today.getFullYear() + 1, m - 1, d);
+  return Math.round((next - today) / DAY);
+}
+
+// Yearly all-day events so birthdays show up in any calendar app.
+export function birthdaysICS(people) {
+  const esc = s => s.replace(/[\\;,]/g, c => '\\' + c).replace(/\n/g, ' ');
+  const ev = people.filter(p => daysToBirthday(p.birthday) !== null).map(p => [
+    'BEGIN:VEVENT', `UID:${p.id}-bday@peoplepark`, 'DTSTAMP:20260101T000000Z',
+    `DTSTART;VALUE=DATE:2000${p.birthday.replace('-', '')}`, 'RRULE:FREQ=YEARLY',
+    `SUMMARY:${esc(p.name)}'s birthday`, 'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${esc(p.name)}'s birthday`, 'TRIGGER:-PT15H', 'END:VALARM', 'END:VEVENT']);
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//People Park//EN', ...ev.flat(), 'END:VCALENDAR'].join('\r\n');
+}
+
+export const safeUrl = u => /^https?:\/\//i.test(u || '') ? u : '';
