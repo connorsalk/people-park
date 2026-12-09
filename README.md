@@ -4,7 +4,7 @@ A little park where everyone in your life walks around inside a Venn diagram of 
 
 **Use it:** https://connorsalk.github.io/people-park/ (anyone can open it and start their own park from scratch).
 
-- **Add people** by hand or import LinkedIn's `Connections.csv` (LinkedIn → Settings → Data privacy → Get a copy of your data → Connections).
+- **Add people** by hand or paste their LinkedIn profile link (name comes from the link; title and company are looked up with your Claude API key).
 - **Click someone** to see how you know them, open their LinkedIn, log "I reached out today", set how often to check in, and customize their look.
 - **AI sort** (optional, needs your own Claude API key in Settings) puts people into groups, tags them, and suggests a check-in cadence.
 - **Birthdays:** add one on a person's card (year optional). A balloon appears over them the week before and a cake on the day. *Reach out → Add all birthdays to my calendar* downloads a calendar file with yearly reminders the day before.

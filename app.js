@@ -1,4 +1,4 @@
-import { parseLinkedIn, daysSince, status, hash, extractJSON, safeUrl, vennLayout, spotIn, daysToBirthday, birthdaysICS, nameFromLinkedIn } from './lib.js';
+import { daysSince, status, hash, extractJSON, safeUrl, vennLayout, spotIn, daysToBirthday, birthdaysICS, nameFromLinkedIn } from './lib.js';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const bdayText = b => { const d = daysToBirthday(b); return d === null ? '' : `${MONTHS[+b.slice(0, 2) - 1]} ${+b.slice(3)} · ${d === 0 ? 'today!' : d === 1 ? 'tomorrow' : `in ${d} days`}`; };
 const soonBdays = (within = 30) => state.people.filter(p => daysToBirthday(p.birthday) !== null && daysToBirthday(p.birthday) <= within).sort((a, b) => daysToBirthday(a.birthday) - daysToBirthday(b.birthday));
@@ -525,17 +525,19 @@ ${lines}`);
 // ---------- toolbar ----------
 function addPerson() { const p = newPerson(); state.people.push(p); save(); layout(); if (sets.length === 1) fit(); focusOn(p); select(p); panel.querySelector('[data-f=name]').select(); }
 $('add').onclick = $('emptyAdd').onclick = addPerson;
-$('importLi').onclick = $('emptyLi').onclick = () => $('csvFile').click();
-$('csvFile').onchange = async e => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  try {
-    const rows = parseLinkedIn(await f.text());
-    const seen = new Set(state.people.flatMap(p => [p.linkedin, p.name.toLowerCase()]).filter(Boolean));
-    const fresh = rows.filter(r => !seen.has(r.linkedin) && !seen.has(r.name.toLowerCase()));
-    state.people.push(...fresh.map(r => newPerson({ ...r, nudgeDays: 0, notes: r.connectedOn ? `LinkedIn connection since ${r.connectedOn}` : '' })));
-    save(); layout(); fit();
-    toast(`Added ${fresh.length} people${rows.length - fresh.length ? ` (${rows.length - fresh.length} already here)` : ''}. Try "AI sort" next.`);
-  } catch (err) { toast(err.message); }
+// Paste one or more linkedin.com/in/… links; each becomes a person, looked up when there's an API key.
+$('importLi').onclick = $('emptyLi').onclick = () => {
+  const urls = [...new Set(((prompt('Paste LinkedIn profile link(s):') || '').match(/(https?:\/\/)?([\w-]+\.)?linkedin\.com\/in\/[^\s,?#]+/gi) || [])
+    .map(u => (/^https?:\/\//i.test(u) ? u : 'https://' + u).replace(/\/+$/, '')))];
+  if (!urls.length) return;
+  const have = new Set(state.people.map(p => p.linkedin.replace(/\/+$/, '').toLowerCase()));
+  const fresh = urls.filter(u => !have.has(u.toLowerCase())).map(u => newPerson({ linkedin: u, name: nameFromLinkedIn(u) || 'New friend' }));
+  if (!fresh.length) return toast('Already in your park');
+  state.people.push(...fresh); save(); layout(); fit();
+  if (fresh.length === 1) { focusOn(fresh[0]); select(fresh[0]); }
+  else toast(`Added ${fresh.length} people`);
+  if (state.settings.apiKey) fresh.forEach(lookupLinkedIn);
+  else toast('Add a Claude API key in Settings to fill in title & company automatically');
 };
 $('sample').onclick = () => {
   const s = [['Mom', ['Family'], 14, 40], ['Cousin Riley', ['Family', 'Close friends'], 30, 12], ['Jamie Rivera', ['Close friends', 'School'], 30, 45], ['Sam Okafor', ['School'], 90, 20],
