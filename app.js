@@ -15,12 +15,17 @@ const KEY = 'peoplepark-v1';
 const DEFAULT_MODEL = 'claude-opus-5-5';
 
 const GROUPS = ['Family', 'Close friends', 'Friends from work', 'Work', 'School', 'Community', 'Other'];
-const GROUND = { 'Family': '#f6c6a8', 'Close friends': '#c9b6f2', 'Friends from work': '#a9dcf0', 'Work': '#c8d3dc', 'School': '#f2e19b', 'Community': '#b6e6b0', 'Other': '#d8e8c4' };
+const HUE = { 'Family': 18, 'Close friends': 275, 'Friends from work': 192, 'Work': 222, 'School': 46, 'Community': 330, 'Other': 160 };
 const SKINS = ['#ffe0bd', '#f1c27d', '#e0ac69', '#c68642', '#8d5524', '#5c3a1e'];
-const HAIRC = ['#2b1b0e', '#4a2c17', '#8b5a2b', '#d4a55a', '#f0d890', '#b23a2a', '#666', '#e8e8e8', '#6a4bc4'];
+const HAIRC = ['#2b1b0e', '#4a2c17', '#8b5a2b', '#d4a55a', '#f0d890', '#b23a2a', '#666', '#e8e8e8', '#6a4bc4', '#2fb8a8', '#ff6fae'];
 const CLOTHES = ['#ff7a59', '#4f9dde', '#5bbf6a', '#f2c230', '#b267d6', '#ef5d8f', '#38b2a8', '#3b3f5c', '#ffffff'];
-const HAIRS = ['short', 'long', 'bun', 'spiky', 'curly', 'bald'];
-const HATS = ['none', 'cap', 'beanie', 'crown', 'tophat'];
+const HAIRS = ['short', 'long', 'bun', 'spiky', 'curly', 'bald', 'afro', 'mohawk', 'pigtails', 'ponytail'];
+const HATS = ['none', 'cap', 'beanie', 'crown', 'tophat', 'propeller', 'wizard', 'viking', 'catears', 'party', 'halo', 'headphones'];
+const EYES = ['big', 'dot', 'happy', 'wink'];
+const FACES = ['none', 'mustache', 'beard', 'freckles'];
+const TOPS = ['tee', 'stripes', 'hoodie', 'suit', 'star'];
+const PETS = ['none', 'dog', 'cat', 'duck', 'slime'];
+const INK = '#2d2a32';
 
 let state = JSON.parse(localStorage.getItem(KEY) || 'null') || { people: [], settings: { apiKey: '', model: DEFAULT_MODEL, about: '' } };
 const save = () => localStorage.setItem(KEY, JSON.stringify(state));
@@ -28,8 +33,14 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 
 function randomLook(seed) {
   const h = hash(seed), pick = (a, n) => a[(h >>> n) % a.length];
-  return { skin: pick(SKINS, 0), hair: pick(HAIRS, 3), hairColor: pick(HAIRC, 6), shirt: pick(CLOTHES, 9), pants: pick(['#3b3f5c', '#5a4632', '#2e5d8a', '#777'], 12), hat: (h >>> 15) % 5 === 0 ? pick(HATS.slice(1), 17) : 'none', glasses: (h >>> 20) % 4 === 0 };
+  return { skin: pick(SKINS, 0), hair: pick(HAIRS, 3), hairColor: pick(HAIRC, 6), shirt: pick(CLOTHES, 9), pants: pick(['#3b3f5c', '#5a4632', '#2e5d8a', '#777'], 12), hat: (h >>> 15) % 3 === 0 ? pick(HATS.slice(1), 17) : 'none', glasses: (h >>> 20) % 4 === 0, ...extraLook(seed + '!') };
 }
+// Looks saved before eyes/faces/tops/pets existed get them from the person's id, so they stay the same every visit.
+function extraLook(seed) {
+  const h = hash(seed + 'x'), pick = (a, n) => a[(h >>> n) % a.length];
+  return { eyes: pick(EYES, 0), face: (h >>> 4) % 3 ? 'none' : pick(FACES.slice(1), 6), top: pick(TOPS, 9), pet: (h >>> 13) % 4 ? 'none' : pick(PETS.slice(1), 16), shoes: pick(['#2d2a32', '#ffffff', '#ff5a3c', '#4f9dde', '#f2c230'], 19), hatColor: pick(CLOTHES, 22) };
+}
+const lookOf = p => ({ ...extraLook(p.id), ...p.look });
 function newPerson(o = {}) {
   return { id: uid(), name: 'New friend', groups: ['Other'], knows: [], introducedBy: null, tags: [], company: '', title: '', linkedin: '', email: '', location: '', howMet: '', notes: '', nudgeDays: 30, lastContact: null, log: [], events: [], ...o, look: o.look || randomLook(o.name || uid()) };
 }
@@ -40,7 +51,7 @@ function migrate(p) {
 }
 state.people.forEach(migrate);
 const byId = id => state.people.find(p => p.id === id);
-const colorOf = g => GROUND[g] || `hsl(${hash(g) % 360} 70% 78%)`;
+const colorOf = (g, l = 80, a = 1) => `hsl(${HUE[g] ?? hash(g) % 360} 78% ${l}% / ${a})`;
 const allGroups = () => [...new Set([...GROUPS, ...state.people.flatMap(p => p.groups)])];
 
 // ---------- world layout & motion ----------
@@ -70,6 +81,7 @@ function fit() {
 function update(dt) {
   for (const p of state.people) {
     const r = rt.get(p.id); if (!r || p === selected) continue;
+    if (r.hopT > 0) r.hopT -= dt; else if (r.at && Math.random() < dt * .04) r.hopT = .5; // the odd happy hop while idle
     if (r.at) { if ((r.wait -= dt) <= 0) { const s = spotIn(sets, p.groups); r.tx = s.x; r.ty = s.y; r.at = false; } continue; }
     const dx = r.tx - r.x, dy = r.ty - r.y, d = Math.hypot(dx, dy), v = 28 * dt;
     if (d < v) { r.at = true; r.wait = 1 + Math.random() * 4; } else { r.x += dx / d * v; r.y += dy / d * v; r.phase += dt * 10; r.dir = Math.sign(dx) || r.dir; }
@@ -79,81 +91,247 @@ function update(dt) {
 // ---------- drawing ----------
 function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
 
+const ol = (w = 2.4) => { ctx.lineWidth = w; ctx.strokeStyle = INK; ctx.stroke(); }; // cartoon outline
+const disc = (x, y, r) => { ctx.beginPath(); ctx.arc(x, y, r, 0, 7); };
+const oval = (x, y, rx, ry, a = 0) => { ctx.beginPath(); ctx.ellipse(x, y, rx, ry, a, 0, 7); };
+
+// Grass tile with tufts and flowers, drawn once and repeated in world space so it pans with the park.
+const grass = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 320; const g = c.getContext('2d');
+  let s = 7; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  g.fillStyle = '#7fcc75'; g.fillRect(0, 0, 320, 320);
+  for (let i = 0; i < 14; i++) { g.fillStyle = "#84cf7a"; g.beginPath(); g.ellipse(rnd() * 320, rnd() * 320, 30 + rnd() * 40, 18 + rnd() * 20, 0, 0, 7); g.fill(); }
+  g.lineCap = 'round'; g.lineWidth = 2;
+  for (let i = 0; i < 36; i++) {
+    const x = rnd() * 320, y = rnd() * 320; g.strokeStyle = rnd() < .5 ? "#72c06b" : "#8fd685";
+    g.beginPath(); g.moveTo(x - 3, y - 4); g.lineTo(x - 1, y + 2); g.moveTo(x + 1, y - 6); g.lineTo(x + 1, y + 2); g.moveTo(x + 4, y - 4); g.lineTo(x + 3, y + 2); g.stroke();
+  }
+  for (let i = 0; i < 5; i++) {
+    const x = rnd() * 320, y = rnd() * 320; g.fillStyle = ['#fff', '#ffe066', '#ffb3d1'][i % 3];
+    for (let k = 0; k < 5; k++) { g.beginPath(); g.arc(x + Math.cos(k * 1.26) * 3, y + Math.sin(k * 1.26) * 3, 2.2, 0, 7); g.fill(); }
+    g.fillStyle = '#f2a900'; g.beginPath(); g.arc(x, y, 1.6, 0, 7); g.fill();
+  }
+  return c;
+})();
+
+function tree(x, y, k) {
+  ctx.fillStyle = '#0002'; oval(x, y + 2, 20, 6); ctx.fill();
+  ctx.fillStyle = '#8a5a34'; rr(x - 5, y - 18, 10, 20, 3); ctx.fill(); ol(2);
+  const leaf = ['#3f9b4b', '#4aa857', '#358a44'][k % 3];
+  ctx.fillStyle = leaf; ctx.beginPath(); ctx.arc(x - 12, y - 26, 13, 0, 7); ctx.arc(x + 12, y - 26, 13, 0, 7); ctx.arc(x, y - 38, 16, 0, 7); ctx.fill();
+  ctx.strokeStyle = INK; ctx.lineWidth = 2.2; disc(x - 12, y - 26, 13); ctx.stroke(); disc(x + 12, y - 26, 13); ctx.stroke(); disc(x, y - 38, 16); ctx.stroke();
+  ctx.fillStyle = leaf; ctx.beginPath(); ctx.arc(x - 12, y - 26, 11.8, 0, 7); ctx.arc(x + 12, y - 26, 11.8, 0, 7); ctx.arc(x, y - 38, 14.8, 0, 7); ctx.fill(); // hide inner outlines
+  ctx.fillStyle = '#ffffff40'; oval(x - 5, y - 44, 6, 4, -.5); ctx.fill();
+  if (k % 4 === 0) { ctx.fillStyle = '#ff5a5a'; for (const [ax, ay] of [[-10, -28], [8, -36], [12, -24]]) { disc(x + ax, y + ay, 2.6); ctx.fill(); } }
+}
+
+let signs = []; // where each circle's sign sits, for hit-free placement
 function drawSets() {
-  for (const s of sets) { // trees just outside each circle, unless another circle is there
+  const cx = sets.reduce((t, s) => t + s.x, 0) / (sets.length || 1), cy = sets.reduce((t, s) => t + s.y, 0) / (sets.length || 1);
+  signs = [];
+  for (const s of sets) { // sign just outside the circle, facing away from the middle, clear of other circles and signs
+    const out = sets.length > 1 && Math.hypot(s.x - cx, s.y - cy) > 20 ? Math.atan2(s.y - cy, s.x - cx) : -Math.PI / 2;
+    let best;
+    for (let i = 0; i < 24; i++) {
+      const a = out + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * Math.PI / 12, x = s.x + Math.cos(a) * (s.r + 26), y = s.y + Math.sin(a) * (s.r + 22);
+      const bad = sets.filter(o => o !== s && Math.hypot(x - o.x, y - o.y) < o.r + 20).length + signs.filter(g => Math.abs(g.x - x) < 120 && Math.abs(g.y - y) < 36).length;
+      if (!best || bad < best.bad) best = { s, x, y, bad };
+      if (!bad) break;
+    }
+    signs.push(best);
+  }
+  const trees = [];
+  for (const s of sets) { // trees just outside each circle, unless another circle or a sign is there
     const h = hash(s.g);
-    for (let i = 0; i < 5; i++) {
-      const a = ((h >>> (i * 3)) % 628) / 100, tx = s.x + Math.cos(a) * (s.r + 30), ty = s.y + Math.sin(a) * (s.r + 30);
-      if (sets.some(o => Math.hypot(tx - o.x, ty - o.y) < o.r + 20)) continue;
-      ctx.fillStyle = '#7a5230'; ctx.fillRect(tx - 4, ty - 6, 8, 16);
-      ctx.fillStyle = '#3f9b4b'; ctx.beginPath(); ctx.arc(tx, ty - 16, 18, 0, 7); ctx.fill();
+    for (let i = 0; i < 9; i++) {
+      const a = ((h >>> (i * 3)) % 628) / 100 + i * .7, d = s.r + 44 + ((h >>> i) % 40), tx = s.x + Math.cos(a) * d, ty = s.y + Math.sin(a) * d;
+      if (sets.some(o => Math.hypot(tx - o.x, ty - 28 - o.y) < o.r + 40) || signs.some(g => Math.hypot(tx - g.x, ty - g.y) < 90)) continue;
+      trees.push([tx, ty, h + i]);
     }
   }
-  ctx.globalAlpha = 0.55; // translucent so overlaps show as darker Venn lenses
-  for (const s of sets) { ctx.fillStyle = colorOf(s.g); ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 7); ctx.fill(); }
-  ctx.globalAlpha = 1; ctx.lineWidth = 3; ctx.strokeStyle = '#2d2a3255';
-  for (const s of sets) { ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 7); ctx.stroke(); }
-  ctx.font = 'bold 18px ui-rounded, system-ui'; ctx.textAlign = 'center';
+  trees.sort((a, b) => a[1] - b[1]).forEach(t => tree(...t));
+  for (const s of sets) { ctx.fillStyle = colorOf(s.g, 82, .45); disc(s.x, s.y, s.r); ctx.fill(); }
   for (const s of sets) {
-    const label = `${s.g} · ${s.n}`, w = ctx.measureText(label).width + 22, y = s.y - s.r - 16;
-    ctx.fillStyle = colorOf(s.g); ctx.strokeStyle = '#2d2a32'; rr(s.x - w / 2, y - 14, w, 28, 9); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = '#2d2a32'; ctx.fillText(label, s.x, y + 6);
+    ctx.strokeStyle = colorOf(s.g, 42, .9); ctx.lineWidth = 5; disc(s.x, s.y, s.r); ctx.stroke();
+    ctx.strokeStyle = '#ffffffb0'; ctx.lineWidth = 2.5; ctx.setLineDash([3, 9]); disc(s.x, s.y, s.r - 7); ctx.stroke(); ctx.setLineDash([]);
   }
 }
+function drawSigns() { // drawn over people so circle names are always readable
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const { s, x, y } of signs) { // chunky game-style sign: colored name plate + count badge
+    ctx.font = '800 17px ui-rounded, "SF Pro Rounded", system-ui'; const w = ctx.measureText(s.g).width + 26;
+    ctx.fillStyle = INK; rr(x - w / 2, y - 14 + 4, w, 30, 10); ctx.fill();
+    ctx.fillStyle = colorOf(s.g, 50); rr(x - w / 2, y - 14, w, 30, 10); ctx.fill(); ol(3);
+    ctx.fillStyle = '#ffffff30'; rr(x - w / 2 + 4, y - 11, w - 8, 9, 5); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.lineWidth = 4; ctx.strokeStyle = colorOf(s.g, 28); ctx.lineJoin = 'round'; ctx.strokeText(s.g, x, y + 1); ctx.fillText(s.g, x, y + 1);
+    ctx.fillStyle = '#fffdf7'; disc(x + w / 2, y - 12, 11); ctx.fill(); ol(2.5);
+    ctx.fillStyle = INK; ctx.font = '800 12px ui-rounded, system-ui'; ctx.fillText(s.n, x + w / 2, y - 11.5);
+  }
+  ctx.textBaseline = 'alphabetic';
+}
 
-// "knows" = soft line; "introduced by" = dashed gold line. Lines for the selected/hovered person stand out.
-function drawLinks() {
-  const focus = selected || hover, few = state.people.length < 150;
+// Links show only for the person you hover or open, so the park stays readable. "Introduced by" is dashed gold.
+function linked(p) {
+  return new Set([...p.knows, p.introducedBy, ...state.people.filter(q => q.introducedBy === p.id).map(q => q.id)].filter(Boolean));
+}
+function drawLinks(focus) {
+  if (!focus) return;
   const line = (a, b, intro) => {
     const ra = rt.get(a.id), rb = rt.get(b.id); if (!ra || !rb) return;
-    const on = focus && (a === focus || b === focus);
-    if (!on && !few) return;
-    ctx.globalAlpha = on ? 0.9 : 0.25; ctx.lineWidth = on ? 3 : 2;
-    ctx.strokeStyle = intro ? '#e0a100' : '#2d2a32'; ctx.setLineDash(intro ? [8, 6] : []);
-    ctx.beginPath(); ctx.moveTo(ra.x, ra.y - 22); ctx.lineTo(rb.x, rb.y - 22); ctx.stroke();
+    ctx.lineCap = 'round'; ctx.setLineDash(intro ? [10, 8] : []);
+    ctx.lineWidth = 7; ctx.strokeStyle = '#fffdf7cc'; ctx.beginPath(); ctx.moveTo(ra.x, ra.y - 30); ctx.lineTo(rb.x, rb.y - 30); ctx.stroke();
+    ctx.lineWidth = 3.5; ctx.strokeStyle = intro ? '#e0a100' : INK; ctx.stroke();
   };
-  for (const p of state.people) {
-    for (const id of p.knows) { const q = byId(id); if (q && p.id < q.id) line(p, q, false); }
-    const i = p.introducedBy && byId(p.introducedBy); if (i) line(i, p, true);
-  }
-  ctx.setLineDash([]); ctx.globalAlpha = 1;
+  for (const id of focus.knows) { const q = byId(id); if (q) line(focus, q, false); }
+  const i = focus.introducedBy && byId(focus.introducedBy); if (i) line(i, focus, true);
+  for (const q of state.people) if (q.introducedBy === focus.id) line(focus, q, true);
+  ctx.setLineDash([]);
 }
 
-function drawPerson(p, x, y, phase = 0, moving = false, big = 1) {
-  const L = p.look, st = status(p), bob = moving ? Math.sin(phase) : 0;
-  ctx.save(); ctx.translate(x, y); ctx.scale(big, big);
-  ctx.fillStyle = '#0002'; ctx.beginPath(); ctx.ellipse(0, 2, 13, 4, 0, 0, 7); ctx.fill();
-  ctx.fillStyle = L.pants; ctx.fillRect(-7, -12 + bob * 2, 5, 12 - bob * 2); ctx.fillRect(2, -12 - bob * 2, 5, 12 + bob * 2);
-  ctx.fillStyle = L.shirt; rr(-10, -28, 20, 18, 6); ctx.fill();
-  ctx.fillStyle = L.skin; ctx.beginPath(); ctx.arc(-12, -18 - bob, 3, 0, 7); ctx.arc(12, -18 + bob, 3, 0, 7); ctx.fill();
-  const hy = -42;
-  if (L.hair === 'long') { ctx.fillStyle = L.hairColor; rr(-14, hy - 10, 28, 28, 10); ctx.fill(); }
-  ctx.fillStyle = L.skin; ctx.beginPath(); ctx.arc(0, hy, 13, 0, 7); ctx.fill();
-  ctx.fillStyle = L.hairColor;
-  if (L.hair !== 'bald') { ctx.beginPath(); ctx.arc(0, hy - 2, 13.5, Math.PI * 1.05, Math.PI * 1.95); ctx.fill(); }
-  if (L.hair === 'bun') { ctx.beginPath(); ctx.arc(0, hy - 16, 6, 0, 7); ctx.fill(); }
-  if (L.hair === 'spiky') for (let i = -2; i <= 2; i++) { ctx.beginPath(); ctx.moveTo(i * 5 - 4, hy - 9); ctx.lineTo(i * 5, hy - 20); ctx.lineTo(i * 5 + 4, hy - 9); ctx.fill(); }
-  if (L.hair === 'curly') for (let i = -2; i <= 2; i++) { ctx.beginPath(); ctx.arc(i * 5.5, hy - 11, 5, 0, 7); ctx.fill(); }
-  ctx.fillStyle = '#2d2a32';
-  ctx.beginPath(); ctx.arc(-5, hy + 1, 1.8, 0, 7); ctx.arc(5, hy + 1, 1.8, 0, 7); ctx.fill();
-  ctx.strokeStyle = '#2d2a32'; ctx.lineWidth = 1.6; ctx.beginPath();
-  st === 'overdue' ? ctx.arc(0, hy + 10, 4, Math.PI * 1.15, Math.PI * 1.85) : ctx.arc(0, hy + 5, 4, Math.PI * .15, Math.PI * .85); ctx.stroke();
-  if (L.glasses) { ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(-5, hy + 1, 4, 0, 7); ctx.moveTo(9, hy + 1); ctx.arc(5, hy + 1, 4, 0, 7); ctx.moveTo(-1, hy + 1); ctx.lineTo(1, hy + 1); ctx.stroke(); }
-  if (L.hat === 'cap') { ctx.fillStyle = L.shirt; ctx.beginPath(); ctx.arc(0, hy - 5, 13, Math.PI, 0); ctx.fill(); ctx.fillRect(0, hy - 7, 18, 4); }
-  if (L.hat === 'beanie') { ctx.fillStyle = L.shirt; ctx.beginPath(); ctx.arc(0, hy - 4, 14, Math.PI, 0); ctx.fill(); ctx.beginPath(); ctx.arc(0, hy - 19, 4, 0, 7); ctx.fill(); }
-  if (L.hat === 'crown') { ctx.fillStyle = '#f2c230'; ctx.beginPath(); ctx.moveTo(-10, hy - 10); ctx.lineTo(-10, hy - 22); ctx.lineTo(-5, hy - 15); ctx.lineTo(0, hy - 24); ctx.lineTo(5, hy - 15); ctx.lineTo(10, hy - 22); ctx.lineTo(10, hy - 10); ctx.fill(); }
-  if (L.hat === 'tophat') { ctx.fillStyle = '#222'; ctx.fillRect(-15, hy - 12, 30, 4); ctx.fillRect(-9, hy - 30, 18, 19); }
+function drawPet(kind, x, t, seed, moving) {
+  const b = moving ? Math.abs(Math.sin(t * 12 + seed)) * 3 : Math.sin(t * 3 + seed) * .8, y = -b;
+  ctx.fillStyle = '#0002'; oval(x, 1, 9, 3); ctx.fill();
+  if (kind === 'slime') {
+    const sq = 1 + Math.sin(t * 6 + seed) * .08;
+    ctx.fillStyle = '#7be36a'; ctx.beginPath(); ctx.ellipse(x, -6 * sq, 9 / sq, 8 * sq, 0, Math.PI, 0); ctx.lineTo(x + 9 / sq, 0); ctx.lineTo(x - 9 / sq, 0); ctx.closePath(); ctx.fill(); ol(2);
+    ctx.fillStyle = '#fff8'; oval(x - 3, -10 * sq, 2.5, 1.6, -.4); ctx.fill();
+    ctx.fillStyle = INK; disc(x - 3, -5, 1.4); ctx.fill(); disc(x + 3, -5, 1.4); ctx.fill(); return;
+  }
+  if (kind === 'duck') {
+    ctx.fillStyle = '#ffd93b'; oval(x, y - 5, 8, 5.5); ctx.fill(); ol(2); disc(x + 5, y - 12, 4.5); ctx.fill(); ol(2);
+    ctx.fillStyle = '#ff8c1a'; oval(x + 10, y - 11, 3, 1.6); ctx.fill(); ol(1.5);
+    ctx.fillStyle = INK; disc(x + 6, y - 13, 1); ctx.fill(); return;
+  }
+  const fur = kind === 'dog' ? '#c98a4b' : '#8e8e9e', wag = Math.sin(t * (kind === 'dog' ? 18 : 3) + seed);
+  ctx.strokeStyle = INK; ctx.lineWidth = 5.5; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(x - 7, y - 7); ctx.quadraticCurveTo(x - 12, y - 10, x - 11 + wag * 2, y - 16); ctx.stroke();
+  ctx.strokeStyle = fur; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.fillStyle = fur; oval(x, y - 6, 8, 5); ctx.fill(); ol(2);
+  ctx.fillRect(x - 6, y - 3, 3, 4); ctx.fillRect(x + 3, y - 3, 3, 4);
+  disc(x + 6, y - 12, 5.5); ctx.fill(); ol(2);
+  if (kind === 'dog') { ctx.fillStyle = '#7a4a22'; oval(x + 3, y - 12, 2.5, 4.5, .4); ctx.fill(); ol(1.5); }
+  else { ctx.fillStyle = fur; for (const s of [-1, 1]) { ctx.beginPath(); ctx.moveTo(x + 6 + s * 5, y - 14); ctx.lineTo(x + 6 + s * 4, y - 21); ctx.lineTo(x + 6 + s * 1, y - 16); ctx.fill(); ol(1.5); } }
+  ctx.fillStyle = INK; disc(x + 8, y - 13, 1.1); ctx.fill(); disc(x + 11, y - 11, 1.2); ctx.fill();
+}
+
+// Chibi characters: big heads, ink outlines, blinking, bouncing walk, and a wave when you point at them.
+function drawPerson(p, x, y, phase = 0, moving = false, big = 1, hop = 0, wave = false, dir = 1) {
+  const L = lookOf(p), st = status(p), t = performance.now() / 1000, seed = hash(p.id) % 1000;
+  const step = moving ? Math.sin(phase) : 0, bounce = moving ? Math.abs(Math.cos(phase)) * 2.5 : (Math.sin(t * 2 + seed) + 1) * .6;
+  ctx.save(); ctx.translate(x, y); ctx.scale(big, big); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.fillStyle = '#0003'; oval(0, 1, Math.max(8, 15 - hop * .5), 4.5); ctx.fill();
+  if (L.pet !== 'none') drawPet(L.pet, -24 * (dir || 1), t, seed, moving);
+  ctx.translate(0, -hop - bounce);
+  // legs + shoes
+  for (const [lx, s] of [[-4.5, step], [4.5, -step]]) {
+    ctx.fillStyle = L.pants; rr(lx - 3.5 + s * 2.5, -15, 7, 12, 3); ctx.fill(); ol(2);
+    ctx.fillStyle = L.shoes; oval(lx + s * 2.5 + 1, -2.5, 5, 3.2); ctx.fill(); ol(2);
+  }
+  // arms (drawn behind the body), the right one waves
+  const arm = (sx, a) => {
+    ctx.save(); ctx.translate(sx, -29); ctx.rotate(a);
+    ctx.fillStyle = L.shirt; rr(-3, -2, 6, 13, 3); ctx.fill(); ol(2);
+    ctx.fillStyle = L.skin; disc(0, 12, 3.6); ctx.fill(); ol(2); ctx.restore();
+  };
+  arm(-10, .25 + step * .6);
+  arm(10, wave ? -2.6 + Math.sin(t * 14) * .45 : -.25 - step * .6);
+  // body
+  ctx.fillStyle = L.shirt; rr(-11, -33, 22, 21, 8); ctx.fill(); ol();
+  ctx.save(); rr(-11, -33, 22, 21, 8); ctx.clip();
+  const dark = L.shirt === '#ffffff' ? '#ccd' : '#0003';
+  if (L.top === 'stripes') { ctx.fillStyle = '#ffffff90'; ctx.fillRect(-12, -27, 24, 3.5); ctx.fillRect(-12, -20, 24, 3.5); }
+  if (L.top === 'hoodie') { ctx.fillStyle = dark; rr(-6, -21, 12, 6, 3); ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(-3, -32); ctx.lineTo(-3, -25); ctx.moveTo(3, -32); ctx.lineTo(3, -25); ctx.stroke(); }
+  if (L.top === 'suit') { ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(-5, -34); ctx.lineTo(0, -24); ctx.lineTo(5, -34); ctx.fill(); ctx.fillStyle = '#e23b3b'; ctx.beginPath(); ctx.moveTo(-1.5, -31); ctx.lineTo(1.5, -31); ctx.lineTo(2.5, -21); ctx.lineTo(0, -18); ctx.lineTo(-2.5, -21); ctx.fill(); }
+  if (L.top === 'star') { ctx.fillStyle = '#ffe066'; ctx.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 2.4 : 5.5; ctx.lineTo(Math.cos(a) * r, -23 + Math.sin(a) * r); } ctx.fill(); }
+  if (L.top === 'tee') { ctx.strokeStyle = dark; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, -34, 5, .3, Math.PI - .3); ctx.stroke(); }
+  ctx.restore();
+  // head
+  const hy = -50, R = 17, hc = L.hairColor, hat = L.hat;
+  ctx.fillStyle = hc;
+  if (L.hair === 'afro') { disc(0, hy - 5, R + 8); ctx.fill(); ol(); }
+  if (L.hair === 'long') { rr(-R - 3, hy - 8, 2 * R + 6, R + 20, 11); ctx.fill(); ol(); }
+  if (L.hair === 'pigtails') for (const s of [-1, 1]) { disc(s * (R + 5), hy + 5, 7.5); ctx.fill(); ol(); }
+  if (L.hair === 'ponytail') { oval(R + 3, hy + 6, 6, 11, -.4); ctx.fill(); ol(); }
+  ctx.fillStyle = L.skin; for (const s of [-1, 1]) { disc(s * (R - 1), hy + 3, 4.5); ctx.fill(); ol(2); }
+  disc(0, hy, R); ctx.fill(); ol();
+  // hair on top
+  ctx.fillStyle = hc;
+  const cap = () => { // hair cap with a little fringe
+    ctx.beginPath(); ctx.arc(0, hy - 1, R + 1.5, Math.PI * .96, Math.PI * 2.04);
+    ctx.quadraticCurveTo(R * .7, hy - 4, R * .35, hy - 8); ctx.quadraticCurveTo(R * .1, hy - 3, -R * .2, hy - 8);
+    ctx.quadraticCurveTo(-R * .6, hy - 2, -R - 1.5, hy + 1); ctx.closePath(); ctx.fill(); ol();
+  };
+  if (['short', 'long', 'bun', 'spiky', 'pigtails', 'ponytail'].includes(L.hair) && !['tophat', 'wizard', 'viking', 'beanie'].includes(hat)) cap();
+  if (L.hair === 'bun' && hat === 'none') { disc(0, hy - R - 5, 7.5); ctx.fill(); ol(); }
+  if (L.hair === 'spiky' && hat === 'none') for (let i = -2; i <= 2; i++) { ctx.beginPath(); ctx.moveTo(i * 6 - 5, hy - 12); ctx.lineTo(i * 6.5 + (i * 1.5), hy - 27 + Math.abs(i) * 3); ctx.lineTo(i * 6 + 5, hy - 12); ctx.closePath(); ctx.fill(); ol(2); }
+  if (L.hair === 'spiky' && hat === 'none') cap();
+  if ((L.hair === 'curly' || L.hair === 'afro') && !['tophat', 'wizard', 'viking', 'beanie'].includes(hat)) for (let i = 0; i < 7; i++) { const a = Math.PI * (1.05 + i * .15); disc(Math.cos(a) * (R - 1), hy - 2 + Math.sin(a) * (R - 1), 6); ctx.fill(); ol(2); }
+  if ((L.hair === 'curly' || L.hair === 'afro') && !['tophat', 'wizard', 'viking', 'beanie'].includes(hat)) for (let i = 0; i < 7; i++) { const a = Math.PI * (1.05 + i * .15); disc(Math.cos(a) * (R - 1), hy - 2 + Math.sin(a) * (R - 1), 4.6); ctx.fill(); }
+  if (L.hair === 'mohawk' && hat === 'none') { ctx.beginPath(); ctx.moveTo(-5, hy - R + 4); for (let i = 0; i < 5; i++) { ctx.lineTo(-6 + i * 3, hy - R - 12 - (i % 2) * 3); ctx.lineTo(-4.5 + i * 3, hy - R + 2); } ctx.lineTo(6, hy - R + 4); ctx.closePath(); ctx.fill(); ol(2); }
+  if (L.hair === 'bald') { ctx.strokeStyle = '#ffffff90'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(0, hy, R - 4, Math.PI * 1.2, Math.PI * 1.45); ctx.stroke(); }
+  // face
+  const ey = hy + 3, blink = (t + seed * .37) % 4.2 < .13, sad = st === 'overdue';
+  ctx.fillStyle = '#ff7aa255'; oval(-10, ey + 6, 3.5, 2.2); ctx.fill(); oval(10, ey + 6, 3.5, 2.2); ctx.fill();
+  const eye = (ex, kind) => {
+    ctx.strokeStyle = INK; ctx.fillStyle = INK; ctx.lineWidth = 2;
+    if (blink || kind === 'happy') { ctx.beginPath(); kind === 'happy' && !blink ? ctx.arc(ex, ey + 1.5, 3, Math.PI * 1.15, Math.PI * 1.85) : (ctx.moveTo(ex - 3, ey), ctx.lineTo(ex + 3, ey)); ctx.stroke(); return; }
+    if (kind === 'dot') { disc(ex, ey, 2.4); ctx.fill(); return; }
+    ctx.fillStyle = '#fff'; oval(ex, ey, 3.8, 4.6); ctx.fill(); ol(1.6);
+    ctx.fillStyle = INK; disc(ex + (dir || 1) * .8, ey + .6, 2.5); ctx.fill();
+    ctx.fillStyle = '#fff'; disc(ex + (dir || 1) * .8 + 1, ey - .6, 1); ctx.fill();
+  };
+  eye(-6, L.eyes === 'wink' ? 'big' : L.eyes); eye(6, L.eyes === 'wink' ? 'happy' : L.eyes);
+  ctx.strokeStyle = INK; ctx.lineWidth = 1.8; ctx.beginPath(); // eyebrows: worried when overdue
+  ctx.moveTo(-9, ey - 7 + (sad ? 1.5 : 0)); ctx.lineTo(-3.5, ey - 7.5 - (sad ? 1.5 : 0)); ctx.moveTo(9, ey - 7 + (sad ? 1.5 : 0)); ctx.lineTo(3.5, ey - 7.5 - (sad ? 1.5 : 0)); ctx.stroke();
+  if (L.face === 'beard') { ctx.fillStyle = hc; ctx.beginPath(); ctx.arc(0, hy + 2, R - .5, Math.PI * .05, Math.PI * .95); ctx.quadraticCurveTo(0, hy + 9, R - 1, hy + 4); ctx.fill(); ol(2); }
+  if (L.face === 'freckles') { ctx.fillStyle = '#b5653a90'; for (const s of [-1, 1]) for (const [fx, fy] of [[9, 4], [11.5, 6], [8, 7]]) { disc(s * fx, ey + fy, .9); ctx.fill(); } }
+  const my = hy + 11;
+  if (sad) { ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, my + 4, 3.5, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke(); }
+  else if (st === 'soon') { ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-3, my); ctx.lineTo(3, my - .5); ctx.stroke(); }
+  else if (seed % 3 === 0 || wave) { ctx.fillStyle = '#7a2a3a'; ctx.beginPath(); ctx.arc(0, my - 1, 4.5, 0, Math.PI); ctx.closePath(); ctx.fill(); ol(1.6); ctx.fillStyle = '#ff8fa3'; oval(0, my + 2, 2.4, 1.3); ctx.fill(); }
+  else { ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, my - 2, 4, Math.PI * .15, Math.PI * .85); ctx.stroke(); }
+  if (L.face === 'mustache') { ctx.fillStyle = hc; for (const s of [-1, 1]) { ctx.beginPath(); ctx.ellipse(s * 3.5, my - 3, 4, 2.2, s * .3, 0, 7); ctx.fill(); ol(1.5); } }
+  if (L.glasses) { ctx.strokeStyle = INK; ctx.lineWidth = 2; disc(-6, ey, 5.2); ctx.stroke(); disc(6, ey, 5.2); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-.8, ey); ctx.lineTo(.8, ey); ctx.stroke(); }
+  // hats
+  const top = hy - R, H = L.hatColor;
+  if (hat === 'cap') { ctx.fillStyle = H; ctx.beginPath(); ctx.arc(0, hy - 4, R + 1, Math.PI, 0); ctx.closePath(); ctx.fill(); ol(); oval(dir * 14, hy - 4, 11, 3.5); ctx.fill(); ol(2); ctx.fillStyle = '#fff'; disc(0, top - 4, 2); ctx.fill(); }
+  if (hat === 'beanie') { ctx.fillStyle = H; ctx.beginPath(); ctx.arc(0, hy - 3, R + 1.5, Math.PI, 0); ctx.closePath(); ctx.fill(); ol(); ctx.fillStyle = '#ffffff60'; rr(-R - 2, hy - 7, 2 * R + 4, 6, 3); ctx.fill(); ol(2); ctx.fillStyle = '#fff'; disc(0, top - 6, 5); ctx.fill(); ol(2); }
+  if (hat === 'crown') { ctx.fillStyle = '#ffcc33'; ctx.beginPath(); ctx.moveTo(-11, top + 4); ctx.lineTo(-12, top - 10); ctx.lineTo(-6, top - 3); ctx.lineTo(0, top - 13); ctx.lineTo(6, top - 3); ctx.lineTo(12, top - 10); ctx.lineTo(11, top + 4); ctx.closePath(); ctx.fill(); ol(2); ctx.fillStyle = '#e23b5b'; disc(0, top - 1, 2); ctx.fill(); ctx.fillStyle = '#4f9dde'; disc(-7, top, 1.6); ctx.fill(); disc(7, top, 1.6); ctx.fill(); }
+  if (hat === 'tophat') { ctx.fillStyle = '#26232b'; rr(-11, top - 18, 22, 22, 3); ctx.fill(); ol(); ctx.fillStyle = H; ctx.fillRect(-10, top - 2, 20, 4); oval(0, top + 4, R + 3, 4); ctx.fillStyle = '#26232b'; ctx.fill(); ol(2); }
+  if (hat === 'propeller') {
+    ctx.fillStyle = H; ctx.beginPath(); ctx.arc(0, hy - 4, R + 1, Math.PI, 0); ctx.closePath(); ctx.fill(); ol();
+    ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, top - 3); ctx.lineTo(0, top - 10); ctx.stroke();
+    const w = Math.abs(Math.cos(t * 18 + seed)) * 13 + 2; ctx.fillStyle = '#ff5a5a'; oval(-w / 2, top - 11, w / 2, 2.5); ctx.fill(); ol(1.5); ctx.fillStyle = '#4f9dde'; oval(w / 2, top - 11, w / 2, 2.5); ctx.fill(); ol(1.5);
+  }
+  if (hat === 'wizard') {
+    ctx.fillStyle = '#6a4bc4'; ctx.beginPath(); ctx.moveTo(-R + 1, top + 6); ctx.quadraticCurveTo(-4, top - 12, 4 + Math.sin(t * 2 + seed) * 2, top - 30); ctx.quadraticCurveTo(4, top - 10, R - 1, top + 6); ctx.closePath(); ctx.fill(); ol();
+    oval(0, top + 6, R + 6, 4.5); ctx.fill(); ol(2); ctx.fillStyle = '#ffe066'; disc(-3, top - 4, 1.8); ctx.fill(); disc(3, top - 14, 1.3); ctx.fill();
+  }
+  if (hat === 'viking') {
+    for (const s of [-1, 1]) { ctx.fillStyle = '#fff6dd'; ctx.beginPath(); ctx.moveTo(s * (R - 2), hy - 8); ctx.quadraticCurveTo(s * (R + 10), hy - 10, s * (R + 8), top - 12); ctx.quadraticCurveTo(s * (R + 4), hy - 14, s * (R - 6), hy - 12); ctx.closePath(); ctx.fill(); ol(2); }
+    ctx.fillStyle = '#9aa3b5'; ctx.beginPath(); ctx.arc(0, hy - 3, R + 1.5, Math.PI, 0); ctx.closePath(); ctx.fill(); ol(); ctx.fillStyle = '#c9a227'; rr(-R - 2, hy - 7, 2 * R + 4, 5, 2); ctx.fill(); ol(2);
+  }
+  if (hat === 'catears') for (const s of [-1, 1]) { ctx.fillStyle = hc; ctx.beginPath(); ctx.moveTo(s * 5, top + 3); ctx.lineTo(s * 13, top - 10); ctx.lineTo(s * 15, top + 6); ctx.closePath(); ctx.fill(); ol(2); ctx.fillStyle = '#ff9ec0'; ctx.beginPath(); ctx.moveTo(s * 8, top + 3); ctx.lineTo(s * 12.5, top - 5); ctx.lineTo(s * 13.5, top + 4); ctx.fill(); }
+  if (hat === 'party') {
+    ctx.save(); ctx.translate(3, top + 2); ctx.rotate(.25);
+    ctx.fillStyle = H; ctx.beginPath(); ctx.moveTo(-9, 0); ctx.lineTo(0, -22); ctx.lineTo(9, 0); ctx.closePath(); ctx.fill(); ol(2);
+    ctx.fillStyle = '#fff9'; for (const k of [-6, -13]) { ctx.beginPath(); ctx.moveTo(k * .4, k); ctx.lineTo(-k * .4, k); ctx.lineTo(-k * .4 + 1.5, k + 2.5); ctx.lineTo(k * .4 - 1.5, k + 2.5); ctx.fill(); }
+    ctx.fillStyle = '#ffe066'; disc(0, -23, 3.5); ctx.fill(); ol(1.5); ctx.restore();
+  }
+  if (hat === 'halo') { ctx.strokeStyle = '#ffd23b'; ctx.lineWidth = 3.5; ctx.shadowColor = '#fff3a0'; ctx.shadowBlur = 8; oval(0, top - 9 + Math.sin(t * 3 + seed) * 1.5, 11, 3.5); ctx.stroke(); ctx.shadowBlur = 0; }
+  if (hat === 'headphones') { ctx.strokeStyle = INK; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(0, hy, R + 2, Math.PI * 1.05, Math.PI * 1.95); ctx.stroke(); ctx.strokeStyle = H; ctx.lineWidth = 2.5; ctx.stroke(); ctx.fillStyle = H; for (const s of [-1, 1]) { rr(s * (R + 1) - 4, hy - 3, 8, 12, 4); ctx.fill(); ol(2); } }
   const bd = daysToBirthday(p.birthday);
   if (bd !== null && bd <= 7) { // balloon on a string for a birthday this week; it bobs and gets a cake on the day
-    const by = hy - 34 + Math.sin(performance.now() / 400 + x) * 2;
-    ctx.strokeStyle = '#2d2a32'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(-12, -18); ctx.lineTo(-20, by + 9); ctx.stroke();
-    ctx.fillStyle = bd === 0 ? '#ff4f9a' : '#ffb23e'; ctx.beginPath(); ctx.ellipse(-20, by, 7, 9, 0, 0, 7); ctx.fill();
-    if (bd === 0) { ctx.font = '16px system-ui'; ctx.textAlign = 'center'; ctx.fillText('🎂', 0, hy - 18); }
+    const by = top - 22 + Math.sin(t * 2.5 + seed) * 2.5;
+    ctx.strokeStyle = INK; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(-12, -20); ctx.quadraticCurveTo(-26, -40, -24, by + 10); ctx.stroke();
+    ctx.fillStyle = bd === 0 ? '#ff4f9a' : '#ffb23e'; oval(-24, by, 8, 10); ctx.fill(); ol(2); ctx.fillStyle = '#fff8'; oval(-27, by - 4, 2, 3, .3); ctx.fill();
+    if (bd === 0) { ctx.font = '18px system-ui'; ctx.textAlign = 'center'; ctx.fillText('🎂', 22, -6); }
   }
-  if (st !== 'ok') { // speech bubble: "!" overdue, "…" due soon
-    ctx.fillStyle = st === 'overdue' ? '#ff5a3c' : '#fff'; ctx.strokeStyle = '#2d2a32'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(16, hy - 22, 9, 0, 7); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = st === 'overdue' ? '#fff' : '#2d2a32'; ctx.font = 'bold 13px system-ui'; ctx.textAlign = 'center'; ctx.fillText(st === 'overdue' ? '!' : '…', 16, hy - 17);
+  if (st !== 'ok') { // speech bubble: "!" overdue (it bounces), "…" due soon
+    const bx = 19, byy = top - 10 + (sad ? -Math.abs(Math.sin(t * 4 + seed)) * 3 : 0);
+    ctx.fillStyle = sad ? '#ff5a3c' : '#fff';
+    ctx.beginPath(); ctx.arc(bx, byy, 10, 0, 7); ctx.moveTo(bx - 7, byy + 5); ctx.lineTo(bx - 11, byy + 13); ctx.lineTo(bx - 2, byy + 8); ctx.fill(); ol(2.2);
+    ctx.fillStyle = sad ? '#ff5a3c' : '#fff'; disc(bx, byy, 8.8); ctx.fill();
+    ctx.fillStyle = sad ? '#fff' : INK; ctx.font = '900 14px ui-rounded, system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(sad ? '!' : '…', bx, byy + 1); ctx.textBaseline = 'alphabetic';
   }
   ctx.restore();
 }
@@ -161,33 +339,45 @@ function drawPerson(p, x, y, phase = 0, moving = false, big = 1) {
 function draw() {
   const dpr = devicePixelRatio || 1;
   if (cv.width !== innerWidth * dpr) { cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#8fd18b'; ctx.fillRect(0, 0, innerWidth, innerHeight);
   ctx.setTransform(dpr * cam.z, 0, 0, dpr * cam.z, -cam.x * cam.z * dpr, -cam.y * cam.z * dpr);
-  drawSets(); drawLinks();
-  const f = filter.toLowerCase();
+  ctx.fillStyle = ctx.createPattern(grass, 'repeat'); ctx.fillRect(cam.x, cam.y, innerWidth / cam.z, innerHeight / cam.z);
+  drawSets();
+  const focus = selected || hover, near = selected && linked(selected);
+  drawLinks(focus);
+  const f = filter.toLowerCase(), names = state.people.length <= 60 || cam.z > 1.1;
   const list = state.people.filter(p => rt.get(p.id)).sort((a, b) => rt.get(a.id).y - rt.get(b.id).y);
   for (const p of list) {
     const r = rt.get(p.id), match = !f || [p.name, p.company, p.location, ...p.tags, ...p.groups].join(' ').toLowerCase().includes(f);
-    ctx.globalAlpha = match ? 1 : .2;
-    if (picks.has(p.id)) { ctx.fillStyle = '#5bbf6a88'; ctx.beginPath(); ctx.ellipse(r.x, r.y + 2, 22, 8, 0, 0, 7); ctx.fill(); }
-    if (p === selected) { ctx.strokeStyle = '#ff7a59'; ctx.lineWidth = 4; ctx.beginPath(); ctx.ellipse(r.x, r.y + 2, 20, 7, 0, 0, 7); ctx.stroke(); }
-    drawPerson(p, r.x, r.y, r.phase, !r.at && p !== selected);
-    if (p === hover || p === selected || (f && match) || cam.z > 1.1) {
-      ctx.font = 'bold 12px ui-rounded, system-ui'; ctx.textAlign = 'center'; const w = ctx.measureText(p.name).width + 10;
-      ctx.fillStyle = '#fffdf7e0'; rr(r.x - w / 2, r.y + 6, w, 17, 6); ctx.fill(); ctx.fillStyle = '#2d2a32'; ctx.fillText(p.name, r.x, r.y + 19);
+    ctx.globalAlpha = !match ? .2 : near && p !== selected && !near.has(p.id) ? .4 : 1; // opening someone fades people they aren't linked to
+    if (picks.has(p.id)) { ctx.fillStyle = '#5bbf6a'; oval(r.x, r.y + 2, 24, 8); ctx.fill(); }
+    if (p === selected) { ctx.strokeStyle = '#ff7a59'; ctx.lineWidth = 4; oval(r.x, r.y + 2, 22, 7.5); ctx.stroke(); }
+    const hop = r.hopT > 0 ? Math.sin((1 - r.hopT / .5) * Math.PI) * 12 : 0;
+    drawPerson(p, r.x, r.y, r.phase, !r.at && p !== selected, 1, hop, p === hover || p === selected, r.dir || 1);
+  }
+  for (const p of list) { // names in a second pass so a neighbor never covers them
+    const r = rt.get(p.id), match = !f || [p.name, p.company, p.location, ...p.tags, ...p.groups].join(' ').toLowerCase().includes(f);
+    ctx.globalAlpha = !match ? .2 : near && p !== selected && !near.has(p.id) ? .4 : 1;
+    if (names || p === hover || p === selected || (f && match)) {
+      ctx.font = '800 11px ui-rounded, "SF Pro Rounded", system-ui'; ctx.textAlign = 'center'; const w = ctx.measureText(p.name).width + 12;
+      ctx.fillStyle = p === selected ? '#ff7a59' : '#fffdf7'; rr(r.x - w / 2, r.y + 8, w, 17, 8.5); ctx.fill(); ol(1.8);
+      ctx.fillStyle = p === selected ? '#fff' : INK; ctx.fillText(p.name, r.x, r.y + 20.5);
     }
   }
   ctx.globalAlpha = 1;
+  drawSigns();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); // soft vignette so the edges of the screen recede
+  const v = ctx.createRadialGradient(innerWidth / 2, innerHeight / 2, Math.min(innerWidth, innerHeight) * .45, innerWidth / 2, innerHeight / 2, Math.max(innerWidth, innerHeight) * .75);
+  v.addColorStop(0, '#0000'); v.addColorStop(1, '#1a3d1a40'); ctx.fillStyle = v; ctx.fillRect(0, 0, innerWidth, innerHeight);
 }
 
 let last = performance.now();
-(function frame(t) { update(Math.min(.05, (t - last) / 1000)); last = t; draw(); requestAnimationFrame(frame); })(last);
+(function frame(t) { update(Math.min(.05, (t - last) / 1000)); last = t; draw(); portrait(); requestAnimationFrame(frame); })(last);
 
 // ---------- input: pan, zoom, click ----------
 const toWorld = (sx, sy) => ({ x: sx / cam.z + cam.x, y: sy / cam.z + cam.y });
 function hit(sx, sy) {
   const w = toWorld(sx, sy);
-  return state.people.filter(p => { const r = rt.get(p.id); return r && Math.abs(w.x - r.x) < 16 && w.y > r.y - 58 && w.y < r.y + 6; })
+  return state.people.filter(p => { const r = rt.get(p.id); return r && Math.abs(w.x - r.x) < 20 && w.y > r.y - 72 && w.y < r.y + 24; })
     .sort((a, b) => rt.get(b.id).y - rt.get(a.id).y)[0] || null;
 }
 let drag = null;
@@ -268,10 +458,10 @@ function select(p) {
   picking = false; picks.clear(); // opening a card or closing the panel ends Link people
   selected = p;
   if (!p) { panel.classList.remove('open'); return; }
-  const st = status(p), li = safeUrl(p.linkedin), L = p.look;
+  const st = status(p), li = safeUrl(p.linkedin), L = lookOf(p);
   panel.innerHTML = `
     <button class="x" data-act="close">×</button>
-    <canvas id="portrait" width="120" height="120" style="width:60px;height:60px;float:left;margin-right:10px"></canvas>
+    <canvas id="portrait" width="200" height="200" style="width:100px;height:100px;float:left;margin:-8px 8px 0 -8px"></canvas>
     <h2>${esc(p.name)}</h2>
     <div class="muted">${esc([p.title, p.company].filter(Boolean).join(' @ '))}</div>
     <div style="clear:both;margin:10px 0">
@@ -320,8 +510,20 @@ function select(p) {
       <div><label>Pants</label><input type="color" data-look="pants" value="${L.pants}"></div>
     </div>
     <div class="row">
+      <div><label>Shoes</label><input type="color" data-look="shoes" value="${L.shoes}"></div>
+      <div><label>Hat color</label><input type="color" data-look="hatColor" value="${L.hatColor}"></div>
+    </div>
+    <div class="row">
       <div><label>Hair</label><select data-look="hair">${opts(HAIRS, L.hair)}</select></div>
       <div><label>Hat</label><select data-look="hat">${opts(HATS, L.hat)}</select></div>
+    </div>
+    <div class="row">
+      <div><label>Eyes</label><select data-look="eyes">${opts(EYES, L.eyes)}</select></div>
+      <div><label>Face</label><select data-look="face">${opts(FACES, L.face)}</select></div>
+    </div>
+    <div class="row">
+      <div><label>Top</label><select data-look="top">${opts(TOPS, L.top)}</select></div>
+      <div><label>Sidekick</label><select data-look="pet">${opts(PETS, L.pet)}</select></div>
     </div>
     <label><input type="checkbox" data-look="glasses" ${L.glasses ? 'checked' : ''}> Glasses</label>
     <div class="row" style="margin-top:8px"><button data-act="random">Randomize look</button></div>
@@ -332,9 +534,9 @@ function select(p) {
 }
 function portrait() {
   const c = $('portrait'); if (!c || !selected) return;
-  const pc = c.getContext('2d'), keep = ctx; pc.clearRect(0, 0, 120, 120);
+  const pc = c.getContext('2d'), keep = ctx; pc.clearRect(0, 0, 200, 200);
   pc.save(); pc.scale(2, 2); ctx = pc; // reuse drawPerson on the portrait canvas
-  try { drawPerson(selected, 28, 52, 0, false, 0.75); } finally { ctx = keep; pc.restore(); }
+  try { drawPerson(selected, 60, 92, 0, false, .85, 0, false, 1); } finally { ctx = keep; pc.restore(); }
 }
 
 panel.addEventListener('input', e => {

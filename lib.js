@@ -99,7 +99,7 @@ export function spotIn(sets, groups, rand = Math.random) {
   const reach = Math.min(...mine.map(s => s.r));
   for (let i = 0; i < 40; i++) {
     const a = rand() * Math.PI * 2, d = Math.sqrt(rand()) * reach, x = ax + Math.cos(a) * d, y = ay + Math.sin(a) * d;
-    if (mine.every(s => Math.hypot(x - s.x, y - s.y) < s.r - 16) && others.every(s => Math.hypot(x - s.x, y - s.y) > s.r + 8)) return { x, y };
+    if (mine.every(s => Math.hypot(x - s.x, y - s.y) < s.r - 16 && Math.hypot(x - s.x, y - 50 - s.y) < s.r - 6) && others.every(s => Math.hypot(x - s.x, y - s.y) > s.r + 8)) return { x, y };
   }
   return { x: ax, y: ay };
 }
