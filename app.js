@@ -113,6 +113,9 @@ const grass = (() => {
   }
   return c;
 })();
+cv.style.backgroundImage = `url(${grass.toDataURL()})`; // grass is the canvas's CSS background: filling it on the canvas cost ~65ms a frame in Chrome without GPU
+// Without a GPU every pixel is drawn on the CPU, so draw at 1x there (less sharp on Retina, about twice as fast).
+const noGPU = !document.createElement('canvas').getContext('webgl');
 
 function tree(x, y, k) {
   ctx.fillStyle = '#0002'; oval(x, y + 2, 20, 6); ctx.fill();
@@ -337,15 +340,17 @@ function drawPerson(p, x, y, phase = 0, moving = false, big = 1, hop = 0, wave =
 }
 
 function draw() {
-  const dpr = devicePixelRatio || 1;
+  const dpr = noGPU ? 1 : devicePixelRatio || 1;
   if (cv.width !== innerWidth * dpr) { cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; }
   ctx.setTransform(dpr * cam.z, 0, 0, dpr * cam.z, -cam.x * cam.z * dpr, -cam.y * cam.z * dpr);
-  ctx.fillStyle = ctx.createPattern(grass, 'repeat'); ctx.fillRect(cam.x, cam.y, innerWidth / cam.z, innerHeight / cam.z);
+  ctx.clearRect(cam.x, cam.y, innerWidth / cam.z, innerHeight / cam.z);
+  cv.style.backgroundSize = `${320 * cam.z}px`; cv.style.backgroundPosition = `${-cam.x * cam.z}px ${-cam.y * cam.z}px`;
   drawSets();
   const focus = selected || hover, near = selected && linked(selected);
   drawLinks(focus);
   const f = filter.toLowerCase(), names = state.people.length <= 60 || cam.z > 1.1;
-  const list = state.people.filter(p => rt.get(p.id)).sort((a, b) => rt.get(a.id).y - rt.get(b.id).y);
+  const vx = cam.x - 60, vy = cam.y - 40, vw = innerWidth / cam.z + 120, vh = innerHeight / cam.z + 140; // skip people off screen
+  const list = state.people.filter(p => { const r = rt.get(p.id); return r && r.x > vx && r.x < vx + vw && r.y > vy && r.y < vy + vh; }).sort((a, b) => rt.get(a.id).y - rt.get(b.id).y);
   for (const p of list) {
     const r = rt.get(p.id), match = !f || [p.name, p.company, p.location, ...p.tags, ...p.groups].join(' ').toLowerCase().includes(f);
     ctx.globalAlpha = !match ? .2 : near && p !== selected && !near.has(p.id) ? .4 : 1; // opening someone fades people they aren't linked to
@@ -365,9 +370,6 @@ function draw() {
   }
   ctx.globalAlpha = 1;
   drawSigns();
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); // soft vignette so the edges of the screen recede
-  const v = ctx.createRadialGradient(innerWidth / 2, innerHeight / 2, Math.min(innerWidth, innerHeight) * .45, innerWidth / 2, innerHeight / 2, Math.max(innerWidth, innerHeight) * .75);
-  v.addColorStop(0, '#0000'); v.addColorStop(1, '#1a3d1a40'); ctx.fillStyle = v; ctx.fillRect(0, 0, innerWidth, innerHeight);
 }
 
 let last = performance.now();

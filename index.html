@@ -9,6 +9,7 @@
   * { box-sizing: border-box; }
   body { margin: 0; overflow: hidden; background: #7fcc75; }
   canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  body::before { content: ""; position: fixed; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, #0000 55%, #1a3d1a40 100%); } /* vignette, composited instead of repainted every frame */
   button, .btn { font: inherit; font-weight: 700; border: 3px solid var(--ink); border-radius: 12px; background: var(--card); padding: 6px 12px; cursor: pointer; box-shadow: 0 3px 0 var(--ink); color: var(--ink); text-decoration: none; display: inline-block; }
   button:active { transform: translateY(2px); box-shadow: 0 1px 0 var(--ink); }
   button.hot { background: var(--accent); color: #fff; }
